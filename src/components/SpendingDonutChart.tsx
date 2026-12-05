@@ -1,15 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { Eye, EyeOff, Sparkles, ChevronDown } from 'lucide-react';
-import type { Transaction, CategoryId, PeriodType } from '../types';
-import { CATEGORIES } from '../constants/categories';
-import {
-  formatRupiah,
-  getRecentPeriodOptions,
-  isDateInPeriod,
-} from '../utils/format';
+import type { BudgetAnalytics, CategoryId, PeriodType } from '../types';
+import { formatRupiah, getRecentPeriodOptions } from '../utils/format';
 
 interface SpendingDonutChartProps {
-  transactions: Transaction[];
+  analytics: BudgetAnalytics;
   selectedMonth: string;
   periodType: PeriodType;
   onSelectMonth: (month: string) => void;
@@ -21,7 +16,7 @@ interface SpendingDonutChartProps {
 }
 
 export const SpendingDonutChart: React.FC<SpendingDonutChartProps> = ({
-  transactions,
+  analytics,
   selectedMonth,
   periodType,
   onSelectMonth,
@@ -33,49 +28,7 @@ export const SpendingDonutChart: React.FC<SpendingDonutChartProps> = ({
 }) => {
   const [hoveredCategoryId, setHoveredCategoryId] = useState<CategoryId | null>(null);
 
-  // Filter transactions for selected period (bulanan atau mingguan)
-  const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => isDateInPeriod(t.date, selectedMonth));
-  }, [transactions, selectedMonth]);
-
-  // Aggregate spending by category
-  const { categoryData, totalSpent } = useMemo(() => {
-    const totals: Record<CategoryId, number> = {
-      makan: 0,
-      nongkrong: 0,
-      transport: 0,
-      belanja: 0,
-      hiburan: 0,
-      lainnya: 0,
-    };
-
-    let total = 0;
-    filteredTransactions.forEach((tx) => {
-      if (totals[tx.categoryId] !== undefined) {
-        totals[tx.categoryId] += tx.amount;
-        total += tx.amount;
-      }
-    });
-
-    const data = (Object.keys(totals) as CategoryId[])
-      .map((id) => {
-        const amount = totals[id];
-        const percentage = total > 0 ? (amount / total) * 100 : 0;
-        return {
-          id,
-          name: CATEGORIES[id].name,
-          color: CATEGORIES[id].color,
-          bgColor: CATEGORIES[id].bgColor,
-          textColor: CATEGORIES[id].textColor,
-          amount,
-          percentage,
-        };
-      })
-      .filter((item) => item.amount > 0)
-      .sort((a, b) => b.amount - a.amount);
-
-    return { categoryData: data, totalSpent: total };
-  }, [filteredTransactions]);
+  const { categoryBreakdown: categoryData, totalSpent } = analytics;
 
   // Thin-Ring SVG Donut dimensions (myBCA style)
   const size = 210;

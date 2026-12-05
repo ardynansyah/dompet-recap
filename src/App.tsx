@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import { useExpenseStore } from './hooks/useExpenseStore';
+import { useBudgetAnalytics } from './hooks/useBudgetAnalytics';
 import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
 import { BudgetHeroCard } from './components/BudgetHeroCard';
@@ -56,10 +57,13 @@ function AuthenticatedDashboard({
   const [isEditBudgetOpen, setIsEditBudgetOpen] = useState<boolean>(false);
   const [isStoryModalOpen, setIsStoryModalOpen] = useState<boolean>(false);
 
-  // Total pengeluaran pada periode aktif (transactions sudah ter-scope pada activePeriod)
-  const totalSpent = useMemo(() => {
-    return transactions.reduce((sum, t) => sum + t.amount, 0);
-  }, [transactions]);
+  // Centralized analytics untuk seluruh kartu dashboard, donut chart, dan IG Story recap
+  const analytics = useBudgetAnalytics({
+    transactions,
+    totalBudget: monthlyBudget,
+    periodType,
+    selectedPeriodKey,
+  });
 
   const handleTogglePrivacy = () => {
     setIsPrivacyMode((prev) => !prev);
@@ -139,11 +143,12 @@ function AuthenticatedDashboard({
           <section className="lg:col-span-5 space-y-6 lg:sticky lg:top-20">
             {/* Period Budget Summary Card with Warning Banner & Story Button */}
             <BudgetHeroCard
+              analytics={analytics}
               monthlyBudget={monthlyBudget}
-              totalSpent={totalSpent}
               selectedMonth={selectedPeriodKey}
               periodType={periodType}
               incomeCount={incomeEntries.length}
+              isPrivacyMode={isPrivacyMode}
               isLoading={isLoading}
               isSyncing={isSyncing}
               onOpenEditBudget={() => setIsEditBudgetOpen(true)}
@@ -158,7 +163,7 @@ function AuthenticatedDashboard({
           <section className="lg:col-span-7 space-y-6">
             {/* Thin-Ring Donut Chart (myBCA Catatan Finansial style) */}
             <SpendingDonutChart
-              transactions={transactions}
+              analytics={analytics}
               selectedMonth={selectedPeriodKey}
               periodType={periodType}
               onSelectMonth={setSelectedPeriodKey}
@@ -199,9 +204,9 @@ function AuthenticatedDashboard({
       <StoryRecapModal
         isOpen={isStoryModalOpen}
         onClose={() => setIsStoryModalOpen(false)}
-        transactions={transactions}
-        monthlyBudget={monthlyBudget}
+        analytics={analytics}
         selectedMonth={selectedPeriodKey}
+        periodType={periodType}
         initialHideAmount={isPrivacyMode}
       />
     </div>

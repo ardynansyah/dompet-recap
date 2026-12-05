@@ -1,16 +1,16 @@
 import React, { useState, useRef } from 'react';
 import { X, Download, Eye, EyeOff, Check } from 'lucide-react';
 import { toPng } from 'html-to-image';
-import type { Transaction } from '../types';
+import type { BudgetAnalytics, PeriodType } from '../types';
 import { ReceiptThemeCard } from './recap/ReceiptThemeCard';
 import { CleanChartThemeCard } from './recap/CleanChartThemeCard';
 
 interface StoryRecapModalProps {
   isOpen: boolean;
   onClose: () => void;
-  transactions: Transaction[];
-  monthlyBudget: number;
+  analytics: BudgetAnalytics;
   selectedMonth?: string;
+  periodType?: PeriodType;
   initialHideAmount?: boolean;
 }
 
@@ -19,9 +19,9 @@ type CardTheme = 'receipt' | 'chart';
 export const StoryRecapModal: React.FC<StoryRecapModalProps> = ({
   isOpen,
   onClose,
-  transactions,
-  monthlyBudget,
+  analytics,
   selectedMonth,
+  periodType = 'monthly',
   initialHideAmount = false,
 }) => {
   const [theme, setTheme] = useState<CardTheme>('receipt');
@@ -128,15 +128,14 @@ export const StoryRecapModal: React.FC<StoryRecapModalProps> = ({
               >
                 {theme === 'receipt' ? (
                   <ReceiptThemeCard
-                    transactions={transactions}
-                    monthlyBudget={monthlyBudget}
+                    analytics={analytics}
                     hideAmount={hideAmount}
                     selectedMonth={selectedMonth}
+                    periodType={periodType}
                   />
                 ) : (
                   <CleanChartThemeCard
-                    transactions={transactions}
-                    monthlyBudget={monthlyBudget}
+                    analytics={analytics}
                     hideAmount={hideAmount}
                     selectedMonth={selectedMonth}
                   />

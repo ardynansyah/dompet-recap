@@ -65,6 +65,37 @@ export interface WalletStatusInfo {
   badgeText: string;
 }
 
+export interface CategoryBreakdownItem {
+  id: CategoryId;
+  name: string;
+  color: string;
+  bgColor: string;
+  textColor: string;
+  amount: number;
+  count: number;
+  percentage: number;
+}
+
+export interface BudgetAnalytics {
+  totalBudget: number;
+  totalSpent: number;
+  remainingBudget: number;
+  spentRatio: number;
+  clampedPercentage: number;
+  transactionCount: number;
+  statusInfo: WalletStatusInfo;
+  categoryBreakdown: CategoryBreakdownItem[];
+  totalDaysInPeriod: number;
+  daysElapsed: number;
+  daysRemaining: number;
+  timeElapsedRatio: number;
+  isCurrentPeriod: boolean;
+  isPastPeriod: boolean;
+  dailySafeToSpend: number;
+  burnRateMultiplier: number;
+  isSpendingTooFast: boolean;
+}
+
 export interface BackupData {
   version: number;
   exportedAt: string;

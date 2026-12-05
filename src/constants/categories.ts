@@ -47,11 +47,21 @@ export const CATEGORIES: Record<CategoryId, Category> = {
 
 export const CATEGORY_LIST: Category[] = Object.values(CATEGORIES);
 
+export const WALLET_STATUS_THRESHOLDS = {
+  SULTAN_MAX: 40,
+  AMAN_MAX: 75,
+  WASPADA_MAX: 95,
+} as const;
+
 /**
- * Menghitung status dompet berdasarkan persentase budget yang terpakai
+ * Menghitung status dompet berdasarkan persentase budget yang terpakai:
+ * - < 40%      : Mode Sultan
+ * - 40% - <75% : Masih Aman
+ * - 75% - 95%  : Mulai Waspada
+ * - > 95%      : Mode Bertahan Hidup
  */
 export function getWalletStatus(spentPercentage: number): WalletStatusInfo {
-  if (spentPercentage < 40) {
+  if (spentPercentage < WALLET_STATUS_THRESHOLDS.SULTAN_MAX) {
     return {
       type: 'sultan',
       label: 'Mode Sultan',
@@ -62,7 +72,7 @@ export function getWalletStatus(spentPercentage: number): WalletStatusInfo {
     };
   }
 
-  if (spentPercentage <= 75) {
+  if (spentPercentage < WALLET_STATUS_THRESHOLDS.AMAN_MAX) {
     return {
       type: 'aman',
       label: 'Masih Aman',
@@ -73,11 +83,11 @@ export function getWalletStatus(spentPercentage: number): WalletStatusInfo {
     };
   }
 
-  if (spentPercentage <= 95) {
+  if (spentPercentage <= WALLET_STATUS_THRESHOLDS.WASPADA_MAX) {
     return {
       type: 'waspada',
       label: 'Mulai Waspada',
-      comment: 'Rem dikit bestie. Jangan kalap checkout dulu, akhir bulan masih berliku.',
+      comment: 'Rem dikit bestie. Jangan kalap checkout dulu, akhir periode masih berliku.',
       accentColor: '#F4A261',
       badgeBg: '#FEF3E8',
       badgeText: '#B05B17',

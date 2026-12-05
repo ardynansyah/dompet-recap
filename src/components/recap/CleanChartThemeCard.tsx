@@ -1,33 +1,25 @@
 import React, { useMemo } from 'react';
-import type { Transaction, CategoryId } from '../../types';
-import { CATEGORIES } from '../../constants/categories';
+import type { BudgetAnalytics, CategoryBreakdownItem } from '../../types';
 import {
   formatRupiah,
   formatCurrentMonthYear,
   getCurrentMonthPrefix,
-  isDateInPeriod,
 } from '../../utils/format';
 
 interface CleanChartThemeCardProps {
-  transactions: Transaction[];
-  monthlyBudget?: number;
+  analytics: BudgetAnalytics;
   hideAmount: boolean;
   selectedMonth?: string;
 }
 
-interface ComputedSlice {
-  id: CategoryId;
-  name: string;
-  color: string;
-  total: number;
-  percentage: number;
+interface ComputedSlice extends CategoryBreakdownItem {
   strokeDasharray: string;
   strokeDashoffset: number;
 }
 
 // Pure helper function defined outside component to ensure zero React immutability/render purity warnings
 function calculateSlices(
-  items: { id: CategoryId; name: string; color: string; total: number; percentage: number }[],
+  items: CategoryBreakdownItem[],
   totalSpent: number,
   circumference: number
 ): ComputedSlice[] {
@@ -35,7 +27,7 @@ function calculateSlices(
   const hasMultiple = items.length > 1;
 
   return items.map((cat) => {
-    const sliceLen = totalSpent > 0 ? (cat.total / totalSpent) * circumference : 0;
+    const sliceLen = totalSpent > 0 ? (cat.amount / totalSpent) * circumference : 0;
     const gap = hasMultiple ? 3 : 0;
     const effectiveSlice = Math.max(sliceLen - gap, 0.5);
     const strokeDasharray = hasMultiple
@@ -53,11 +45,12 @@ function calculateSlices(
 }
 
 export const CleanChartThemeCard: React.FC<CleanChartThemeCardProps> = ({
-  transactions,
+  analytics,
   hideAmount,
   selectedMonth,
 }) => {
   const currentMonth = selectedMonth || getCurrentMonthPrefix();
+  const { totalSpent, categoryBreakdown, transactionCount } = analytics;
 
   // Thin-Ring Donut Chart Dimensions (myBCA style)
   const donutSize = 180;
@@ -65,46 +58,10 @@ export const CleanChartThemeCard: React.FC<CleanChartThemeCardProps> = ({
   const donutRadius = (donutSize - donutStroke) / 2;
   const donutCircumference = 2 * Math.PI * donutRadius;
 
-  const { currentTransactions, totalSpent, sortedCategories, slices } = useMemo(() => {
-    const current = transactions.filter((t) => isDateInPeriod(t.date, currentMonth));
-    const spent = current.reduce((acc, t) => acc + t.amount, 0);
-
-    const categoryTotals: Record<CategoryId, number> = {
-      makan: 0,
-      nongkrong: 0,
-      transport: 0,
-      belanja: 0,
-      hiburan: 0,
-      lainnya: 0,
-    };
-
-    current.forEach((tx) => {
-      if (categoryTotals[tx.categoryId] !== undefined) {
-        categoryTotals[tx.categoryId] += tx.amount;
-      }
-    });
-
-    const sorted = (Object.keys(categoryTotals) as CategoryId[])
-      .map((cid) => ({
-        id: cid,
-        name: CATEGORIES[cid].name,
-        color: CATEGORIES[cid].color,
-        total: categoryTotals[cid],
-        percentage:
-          spent > 0 ? Math.round((categoryTotals[cid] / spent) * 100) : 0,
-      }))
-      .filter((c) => c.total > 0)
-      .sort((a, b) => b.total - a.total);
-
-    const computed = calculateSlices(sorted, spent, donutCircumference);
-
-    return {
-      currentTransactions: current,
-      totalSpent: spent,
-      sortedCategories: sorted,
-      slices: computed,
-    };
-  }, [transactions, currentMonth, donutCircumference]);
+  const slices = useMemo(
+    () => calculateSlices(categoryBreakdown, totalSpent, donutCircumference),
+    [categoryBreakdown, totalSpent, donutCircumference]
+  );
 
   return (
     <div
@@ -175,7 +132,7 @@ export const CleanChartThemeCard: React.FC<CleanChartThemeCardProps> = ({
               {hideAmount ? 'Rp ••••••' : formatRupiah(totalSpent)}
             </p>
             <span className="text-[10px] font-medium text-white/40 mt-0.5">
-              {currentTransactions.length} transaksi
+              {transactionCount} transaksi
             </span>
           </div>
         </div>
@@ -188,43 +145,46 @@ export const CleanChartThemeCard: React.FC<CleanChartThemeCardProps> = ({
           <span>Porsi</span>
         </div>
 
-        {sortedCategories.length === 0 ? (
+        {categoryBreakdown.length === 0 ? (
           <p className="text-xs text-white/40 italic text-center py-3">
             Belum ada pengeluaran tercatat
           </p>
         ) : (
           <div className="space-y-2">
-            {sortedCategories.slice(0, 5).map((cat) => (
-              <div key={cat.id} className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-bold text-white">
-                  <div className="flex items-center gap-2 truncate pr-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: cat.color }}
+            {categoryBreakdown.slice(0, 5).map((cat) => {
+              const roundedPct = Math.round(cat.percentage);
+              return (
+                <div key={cat.id} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-white">
+                    <div className="flex items-center gap-2 truncate pr-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: cat.color }}
+                      />
+                      <span className="truncate text-[11px]">{cat.name}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] font-semibold text-white/70">
+                        {hideAmount ? 'Rp ••••••' : formatRupiah(cat.amount)}
+                      </span>
+                      <span className="text-[11px] font-black text-white min-w-[32px] text-right">
+                        {roundedPct}%
+                      </span>
+                    </div>
+                  </div>
+                  {/* Thin sleek bar */}
+                  <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${roundedPct}%`,
+                        backgroundColor: cat.color,
+                      }}
                     />
-                    <span className="truncate text-[11px]">{cat.name}</span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] font-semibold text-white/70">
-                      {hideAmount ? 'Rp ••••••' : formatRupiah(cat.total)}
-                    </span>
-                    <span className="text-[11px] font-black text-white min-w-[32px] text-right">
-                      {cat.percentage}%
-                    </span>
                   </div>
                 </div>
-                {/* Thin sleek bar */}
-                <div className="w-full bg-white/10 rounded-full h-1 overflow-hidden">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${cat.percentage}%`,
-                      backgroundColor: cat.color,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

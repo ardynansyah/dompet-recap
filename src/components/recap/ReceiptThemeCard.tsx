@@ -1,64 +1,30 @@
 import React, { useMemo } from 'react';
-import type { Transaction, CategoryId } from '../../types';
-import { CATEGORIES } from '../../constants/categories';
+import type { BudgetAnalytics, PeriodType } from '../../types';
 import {
   formatRupiah,
   formatCurrentMonthYear,
   getCurrentMonthPrefix,
   getTodayFormattedUpper,
-  isDateInPeriod,
 } from '../../utils/format';
 
 interface ReceiptThemeCardProps {
-  transactions: Transaction[];
-  monthlyBudget: number;
+  analytics: BudgetAnalytics;
   hideAmount: boolean;
   selectedMonth?: string;
+  periodType?: PeriodType;
 }
 
 export const ReceiptThemeCard: React.FC<ReceiptThemeCardProps> = ({
-  transactions,
-  monthlyBudget,
+  analytics,
   hideAmount,
   selectedMonth,
+  periodType = 'monthly',
 }) => {
   const currentMonth = selectedMonth || getCurrentMonthPrefix();
   const todayStr = useMemo(() => getTodayFormattedUpper(), []);
 
-  const { currentTransactions, totalSpent, remainingBudget, categoryTotals, activeCategories } =
-    useMemo(() => {
-      const current = transactions.filter((t) => isDateInPeriod(t.date, currentMonth));
-      const spent = current.reduce((acc, t) => acc + t.amount, 0);
-      const remaining = monthlyBudget - spent;
-
-      const totals: Record<CategoryId, { total: number; count: number }> = {
-        makan: { total: 0, count: 0 },
-        nongkrong: { total: 0, count: 0 },
-        transport: { total: 0, count: 0 },
-        belanja: { total: 0, count: 0 },
-        hiburan: { total: 0, count: 0 },
-        lainnya: { total: 0, count: 0 },
-      };
-
-      current.forEach((tx) => {
-        if (totals[tx.categoryId]) {
-          totals[tx.categoryId].total += tx.amount;
-          totals[tx.categoryId].count += 1;
-        }
-      });
-
-      const active = (Object.keys(totals) as CategoryId[]).filter(
-        (cid) => totals[cid].total > 0
-      );
-
-      return {
-        currentTransactions: current,
-        totalSpent: spent,
-        remainingBudget: remaining,
-        categoryTotals: totals,
-        activeCategories: active,
-      };
-    }, [transactions, monthlyBudget, currentMonth]);
+  const { totalSpent, remainingBudget, categoryBreakdown, transactionCount } =
+    analytics;
 
   return (
     <div
@@ -121,29 +87,24 @@ export const ReceiptThemeCard: React.FC<ReceiptThemeCardProps> = ({
             <p className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
               [RINCIAN KATEGORI]
             </p>
-            {activeCategories.length === 0 ? (
+            {categoryBreakdown.length === 0 ? (
               <p className="text-[11px] italic text-center py-3 text-[#64748B]">
                 Belum ada jajan yang dicatet
               </p>
             ) : (
-              activeCategories.map((cid) => {
-                const cat = CATEGORIES[cid];
-                const info = categoryTotals[cid];
-                const percentage =
-                  totalSpent > 0
-                    ? Math.round((info.total / totalSpent) * 100)
-                    : 0;
+              categoryBreakdown.map((item) => {
+                const roundedPercentage = Math.round(item.percentage);
 
                 return (
                   <div
-                    key={cid}
+                    key={item.id}
                     className="flex items-center justify-between text-[11px] font-semibold leading-tight"
                   >
                     <span className="truncate max-w-[130px]">
-                      &gt; {cat.name}
+                      &gt; {item.name}
                     </span>
                     <span className="text-right shrink-0">
-                      {hideAmount ? 'Rp ••••••' : formatRupiah(info.total)} ({percentage}%)
+                      {hideAmount ? 'Rp ••••••' : formatRupiah(item.amount)} ({roundedPercentage}%)
                     </span>
                   </div>
                 );
@@ -167,7 +128,7 @@ export const ReceiptThemeCard: React.FC<ReceiptThemeCardProps> = ({
             </div>
             <div className="flex justify-between font-bold text-[10px] text-[#64748B]">
               <span>TOTAL TRANSAKSI</span>
-              <span>{currentTransactions.length} transaksi</span>
+              <span>{transactionCount} transaksi</span>
             </div>
           </div>
         </div>
@@ -202,7 +163,7 @@ export const ReceiptThemeCard: React.FC<ReceiptThemeCardProps> = ({
           </p>
 
           <p className="text-[9px] font-bold text-[#64748B] pt-0.5">
-            TERIMA KASIH TELAH BERTAHAN BULAN INI
+            TERIMA KASIH TELAH BERTAHAN {periodType === 'weekly' ? 'MINGGU INI' : 'BULAN INI'}
           </p>
         </div>
 
