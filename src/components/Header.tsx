@@ -1,12 +1,20 @@
 import React from 'react';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, Cloud, CloudOff, Loader2 } from 'lucide-react';
 import { formatCurrentMonthYear } from '../utils/format';
 
 interface HeaderProps {
   onOpenStoryModal?: () => void;
+  selectedPeriod?: string;
+  isCloudEnabled?: boolean;
+  isSyncing?: boolean;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onOpenStoryModal }) => {
+export const Header: React.FC<HeaderProps> = ({
+  onOpenStoryModal,
+  selectedPeriod,
+  isCloudEnabled = true,
+  isSyncing = false,
+}) => {
   return (
     <header className="border-b-2 border-[#1E232A] bg-white sticky top-0 z-30 px-4 py-3 shadow-[0_2px_0px_#1E232A]">
       <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
@@ -21,17 +29,51 @@ export const Header: React.FC<HeaderProps> = ({ onOpenStoryModal }) => {
                 Dompet Recap
               </h1>
               <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-[#E8F6F4] text-[#1C6B61] text-[10px] font-black border border-[#1E232A]/20">
-                v1.0
+                v1.1
               </span>
             </div>
             <p className="text-[11px] font-semibold text-[#64748B] hidden md:block">
-              Tracker Pengeluaran &middot; {formatCurrentMonthYear()}
+              Tracker Pengeluaran &middot; {formatCurrentMonthYear(selectedPeriod)}
             </p>
           </div>
         </div>
 
-        {/* Right Actions: Story Recap Button */}
+        {/* Right Actions: Cloud Status Pill & Story Recap Button */}
         <div className="flex items-center gap-2">
+          <div
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border-2 border-[#1E232A] text-[10px] font-black ${
+              !isCloudEnabled
+                ? 'bg-[#FEF3E8] text-[#B05B17]'
+                : isSyncing
+                  ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                  : 'bg-[#E8F6F4] text-[#1C6B61]'
+            }`}
+            title={
+              !isCloudEnabled
+                ? 'Mode lokal (Supabase belum dikonfigurasi)'
+                : isSyncing
+                  ? 'Menyinkronkan data ke PostgreSQL...'
+                  : 'Terhubung ke Cloud PostgreSQL'
+            }
+          >
+            {!isCloudEnabled ? (
+              <>
+                <CloudOff size={12} />
+                <span>Lokal</span>
+              </>
+            ) : isSyncing ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                <span>Menyimpan...</span>
+              </>
+            ) : (
+              <>
+                <Cloud size={12} />
+                <span>Cloud Sync</span>
+              </>
+            )}
+          </div>
+
           {onOpenStoryModal && (
             <button
               type="button"

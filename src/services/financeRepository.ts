@@ -1,0 +1,511 @@
+import { requireSupabase, isSupabaseConfigured } from '../lib/supabase';
+import type {
+  BudgetPeriod,
+  CategoryId,
+  IncomeEntry,
+  MigrationResult,
+  PeriodType,
+  Transaction,
+} from '../types';
+import {
+  DEFAULT_BUDGET,
+  isValidTransaction,
+} from '../utils/storage';
+import { getCurrentMonthPrefix } from '../utils/format';
+
+const LEGACY_TRANSACTIONS_KEY = 'dompet_recap_transactions_v1';
+const LEGACY_BUDGET_KEY = 'dompet_recap_budget_v1';
+const MIGRATION_FLAG_KEY = 'dompet_recap_pg_migrated_v1';
+
+const VALID_CATEGORY_IDS: ReadonlySet<string> = new Set([
+  'makan',
+  'nongkrong',
+  'transport',
+  'belanja',
+  'hiburan',
+  'lainnya',
+]);
+
+interface DbBudgetPeriodRow {
+  id: string;
+  period_key: string;
+  period_type: PeriodType;
+  created_at: string;
+}
+
+interface DbIncomeEntryRow {
+  id: string;
+  period_id: string;
+  title: string;
+  amount: number | string;
+  date: string;
+  created_at: string;
+}
+
+interface DbTransactionRow {
+  id: string;
+  period_id: string;
+  title: string;
+  amount: number | string;
+  category_id: string;
+  date: string;
+  created_at: string;
+}
+
+function normalizeCategoryId(raw: string): CategoryId {
+  return VALID_CATEGORY_IDS.has(raw) ? (raw as CategoryId) : 'lainnya';
+}
+
+function mapPeriodRow(row: DbBudgetPeriodRow): BudgetPeriod {
+  return {
+    id: row.id,
+    periodKey: row.period_key,
+    periodType: row.period_type,
+    createdAt: row.created_at,
+  };
+}
+
+function mapIncomeRow(row: DbIncomeEntryRow): IncomeEntry {
+  return {
+    id: row.id,
+    periodId: row.period_id,
+    title: row.title,
+    amount: Number(row.amount),
+    date: row.date,
+    createdAt: new Date(row.created_at).getTime(),
+  };
+}
+
+function mapTransactionRow(row: DbTransactionRow): Transaction {
+  return {
+    id: row.id,
+    periodId: row.period_id,
+    title: row.title,
+    amount: Number(row.amount),
+    categoryId: normalizeCategoryId(row.category_id),
+    date: row.date,
+    createdAt: new Date(row.created_at).getTime(),
+  };
+}
+
+/**
+ * Mengambil periode berdasarkan period_key, atau membuatnya jika belum ada di PostgreSQL.
+ */
+export async function getOrCreatePeriod(
+  periodKey: string,
+  periodType: PeriodType
+): Promise<BudgetPeriod> {
+  const client = requireSupabase();
+
+  const { data: existing, error: selectError } = await client
+    .from('budget_periods')
+    .select('id, period_key, period_type, created_at')
+    .eq('period_key', periodKey)
+    .maybeSingle<DbBudgetPeriodRow>();
+
+  if (selectError) {
+    throw new Error(`Gagal memuat periode ${periodKey}: ${selectError.message}`);
+  }
+
+  if (existing) {
+    return mapPeriodRow(existing);
+  }
+
+  const { data: created, error: upsertError } = await client
+    .from('budget_periods')
+    .upsert(
+      {
+        period_key: periodKey,
+        period_type: periodType,
+      },
+      { onConflict: 'period_key' }
+    )
+    .select('id, period_key, period_type, created_at')
+    .single<DbBudgetPeriodRow>();
+
+  if (upsertError || !created) {
+    throw new Error(
+      `Gagal membuat periode ${periodKey}: ${upsertError?.message ?? 'Data kosong'}`
+    );
+  }
+
+  return mapPeriodRow(created);
+}
+
+/**
+ * Mengambil seluruh transaksi pengeluaran milik sebuah periode.
+ */
+export async function fetchTransactionsByPeriod(
+  periodId: string
+): Promise<Transaction[]> {
+  const client = requireSupabase();
+
+  const { data, error } = await client
+    .from('transactions')
+    .select('id, period_id, title, amount, category_id, date, created_at')
+    .eq('period_id', periodId)
+    .order('date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .returns<DbTransactionRow[]>();
+
+  if (error) {
+    throw new Error(`Gagal memuat daftar transaksi: ${error.message}`);
+  }
+
+  return (data ?? []).map(mapTransactionRow);
+}
+
+/**
+ * Mengambil seluruh catatan pemasukan/top-up milik sebuah periode.
+ */
+export async function fetchIncomeEntriesByPeriod(
+  periodId: string
+): Promise<IncomeEntry[]> {
+  const client = requireSupabase();
+
+  const { data, error } = await client
+    .from('income_entries')
+    .select('id, period_id, title, amount, date, created_at')
+    .eq('period_id', periodId)
+    .order('date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .returns<DbIncomeEntryRow[]>();
+
+  if (error) {
+    throw new Error(`Gagal memuat daftar pemasukan: ${error.message}`);
+  }
+
+  return (data ?? []).map(mapIncomeRow);
+}
+
+/**
+ * Menyimpan transaksi pengeluaran baru ke tabel `transactions`.
+ */
+export async function createTransaction(input: {
+  periodId: string;
+  title: string;
+  amount: number;
+  categoryId: CategoryId;
+  date: string;
+}): Promise<Transaction> {
+  const client = requireSupabase();
+
+  const { data, error } = await client
+    .from('transactions')
+    .insert({
+      period_id: input.periodId,
+      title: input.title.trim(),
+      amount: Math.round(input.amount),
+      category_id: input.categoryId,
+      date: input.date,
+    })
+    .select('id, period_id, title, amount, category_id, date, created_at')
+    .single<DbTransactionRow>();
+
+  if (error || !data) {
+    throw new Error(`Gagal menyimpan transaksi: ${error?.message ?? 'Data kosong'}`);
+  }
+
+  return mapTransactionRow(data);
+}
+
+/**
+ * Menghapus transaksi pengeluaran berdasarkan ID UUID.
+ */
+export async function removeTransaction(id: string): Promise<void> {
+  const client = requireSupabase();
+
+  const { error } = await client.from('transactions').delete().eq('id', id);
+
+  if (error) {
+    throw new Error(`Gagal menghapus transaksi: ${error.message}`);
+  }
+}
+
+/**
+ * Menambahkan catatan pemasukan / top-up saldo pada periode aktif.
+ */
+export async function addIncomeEntry(input: {
+  periodId: string;
+  title: string;
+  amount: number;
+  date: string;
+}): Promise<IncomeEntry> {
+  const client = requireSupabase();
+
+  const { data, error } = await client
+    .from('income_entries')
+    .insert({
+      period_id: input.periodId,
+      title: input.title.trim(),
+      amount: Math.round(input.amount),
+      date: input.date,
+    })
+    .select('id, period_id, title, amount, date, created_at')
+    .single<DbIncomeEntryRow>();
+
+  if (error || !data) {
+    throw new Error(`Gagal menambahkan pemasukan: ${error?.message ?? 'Data kosong'}`);
+  }
+
+  return mapIncomeRow(data);
+}
+
+/**
+ * Menghapus satu catatan pemasukan berdasarkan ID UUID.
+ */
+export async function removeIncomeEntry(id: string): Promise<void> {
+  const client = requireSupabase();
+
+  const { error } = await client.from('income_entries').delete().eq('id', id);
+
+  if (error) {
+    throw new Error(`Gagal menghapus pemasukan: ${error.message}`);
+  }
+}
+
+/**
+ * Mengganti total anggaran periode dengan satu entri budget dasar (mode atur cepat budget).
+ */
+export async function replacePeriodBudget(input: {
+  periodId: string;
+  amount: number;
+  date: string;
+  title?: string;
+}): Promise<IncomeEntry> {
+  const client = requireSupabase();
+
+  const { error: deleteError } = await client
+    .from('income_entries')
+    .delete()
+    .eq('period_id', input.periodId);
+
+  if (deleteError) {
+    throw new Error(`Gagal memperbarui budget periode: ${deleteError.message}`);
+  }
+
+  return addIncomeEntry({
+    periodId: input.periodId,
+    title: input.title?.trim() || 'Anggaran Periode',
+    amount: input.amount,
+    date: input.date,
+  });
+}
+
+/**
+ * Bulk insert transaksi dan pemasukan untuk fitur impor backup JSON ke periode aktif.
+ */
+export async function importPeriodDataToPostgres(input: {
+  periodId: string;
+  transactions: Array<{
+    title: string;
+    amount: number;
+    categoryId: CategoryId;
+    date: string;
+  }>;
+  incomes: Array<{
+    title: string;
+    amount: number;
+    date: string;
+  }>;
+}): Promise<{ transactions: Transaction[]; incomes: IncomeEntry[] }> {
+  const client = requireSupabase();
+
+  // Bersihkan data periode aktif sebelum memulihkan backup
+  const { error: delTxErr } = await client
+    .from('transactions')
+    .delete()
+    .eq('period_id', input.periodId);
+  if (delTxErr) {
+    throw new Error(`Gagal mereset transaksi periode: ${delTxErr.message}`);
+  }
+
+  const { error: delIncErr } = await client
+    .from('income_entries')
+    .delete()
+    .eq('period_id', input.periodId);
+  if (delIncErr) {
+    throw new Error(`Gagal mereset pemasukan periode: ${delIncErr.message}`);
+  }
+
+  let insertedTx: Transaction[] = [];
+  if (input.transactions.length > 0) {
+    const { data, error } = await client
+      .from('transactions')
+      .insert(
+        input.transactions.map((t) => ({
+          period_id: input.periodId,
+          title: t.title.trim(),
+          amount: Math.round(t.amount),
+          category_id: normalizeCategoryId(t.categoryId),
+          date: t.date,
+        }))
+      )
+      .select('id, period_id, title, amount, category_id, date, created_at')
+      .returns<DbTransactionRow[]>();
+
+    if (error) {
+      throw new Error(`Gagal mengimpor transaksi backup: ${error.message}`);
+    }
+    insertedTx = (data ?? []).map(mapTransactionRow);
+  }
+
+  let insertedIncomes: IncomeEntry[] = [];
+  if (input.incomes.length > 0) {
+    const { data, error } = await client
+      .from('income_entries')
+      .insert(
+        input.incomes.map((inc) => ({
+          period_id: input.periodId,
+          title: inc.title.trim(),
+          amount: Math.round(inc.amount),
+          date: inc.date,
+        }))
+      )
+      .select('id, period_id, title, amount, date, created_at')
+      .returns<DbIncomeEntryRow[]>();
+
+    if (error) {
+      throw new Error(`Gagal mengimpor pemasukan backup: ${error.message}`);
+    }
+    insertedIncomes = (data ?? []).map(mapIncomeRow);
+  }
+
+  return { transactions: insertedTx, incomes: insertedIncomes };
+}
+
+/**
+ * Migrasi satu kali (idempoten) dari data localStorage lama
+ * (`dompet_recap_transactions_v1` & `dompet_recap_budget_v1`) ke PostgreSQL.
+ */
+export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationResult> {
+  if (!isSupabaseConfigured || typeof window === 'undefined') {
+    return {
+      migrated: false,
+      periodsCount: 0,
+      transactionsCount: 0,
+      incomesCount: 0,
+      message: 'Migrasi dilewati karena Supabase belum dikonfigurasi.',
+    };
+  }
+
+  try {
+    if (localStorage.getItem(MIGRATION_FLAG_KEY)) {
+      return {
+        migrated: false,
+        periodsCount: 0,
+        transactionsCount: 0,
+        incomesCount: 0,
+        message: 'Data localStorage sudah pernah dimigrasi sebelumnya.',
+      };
+    }
+
+    const rawTx = localStorage.getItem(LEGACY_TRANSACTIONS_KEY);
+    const rawBudget = localStorage.getItem(LEGACY_BUDGET_KEY);
+
+    if (!rawTx && !rawBudget) {
+      localStorage.setItem(MIGRATION_FLAG_KEY, new Date().toISOString());
+      return {
+        migrated: false,
+        periodsCount: 0,
+        transactionsCount: 0,
+        incomesCount: 0,
+        message: 'Tidak ada data localStorage lama yang perlu dimigrasi.',
+      };
+    }
+
+    let legacyTransactions: Transaction[] = [];
+    if (rawTx) {
+      try {
+        const parsed = JSON.parse(rawTx);
+        if (Array.isArray(parsed)) {
+          legacyTransactions = parsed.filter(isValidTransaction);
+        }
+      } catch {
+        legacyTransactions = [];
+      }
+    }
+
+    const parsedBudget = rawBudget ? Number(rawBudget) : NaN;
+    const legacyBudget =
+      Number.isFinite(parsedBudget) && parsedBudget > 0
+        ? Math.round(parsedBudget)
+        : DEFAULT_BUDGET;
+
+    // Kelompokkan transaksi lama berdasarkan bulan ('YYYY-MM')
+    const txByMonth = new Map<string, Transaction[]>();
+    for (const tx of legacyTransactions) {
+      const monthKey = tx.date.slice(0, 7);
+      const list = txByMonth.get(monthKey) ?? [];
+      list.push(tx);
+      txByMonth.set(monthKey, list);
+    }
+
+    // Pastikan bulan berjalan juga mendapat saldo budget lama jika ada
+    const currentMonthKey = getCurrentMonthPrefix();
+    if (rawBudget && !txByMonth.has(currentMonthKey)) {
+      txByMonth.set(currentMonthKey, []);
+    }
+
+    const client = requireSupabase();
+    let periodsCount = 0;
+    let transactionsCount = 0;
+    let incomesCount = 0;
+
+    for (const [monthKey, monthTxs] of txByMonth.entries()) {
+      const period = await getOrCreatePeriod(monthKey, 'monthly');
+      periodsCount += 1;
+
+      // Cek apakah periode di DB masih kosong agar tidak duplikat jika sempat parsial
+      const existingTx = await fetchTransactionsByPeriod(period.id);
+      if (existingTx.length === 0 && monthTxs.length > 0) {
+        const { error: insertTxErr } = await client.from('transactions').insert(
+          monthTxs.map((tx) => ({
+            period_id: period.id,
+            title: tx.title.trim(),
+            amount: Math.round(tx.amount),
+            category_id: normalizeCategoryId(tx.categoryId),
+            date: tx.date,
+          }))
+        );
+
+        if (insertTxErr) {
+          throw new Error(`Gagal migrasi transaksi bulan ${monthKey}: ${insertTxErr.message}`);
+        }
+        transactionsCount += monthTxs.length;
+      }
+
+      const existingIncomes = await fetchIncomeEntriesByPeriod(period.id);
+      if (existingIncomes.length === 0 && legacyBudget > 0) {
+        await addIncomeEntry({
+          periodId: period.id,
+          title: 'Budget Bulanan (Migrasi)',
+          amount: legacyBudget,
+          date: `${monthKey}-01`,
+        });
+        incomesCount += 1;
+      }
+    }
+
+    localStorage.setItem(MIGRATION_FLAG_KEY, new Date().toISOString());
+
+    return {
+      migrated: transactionsCount > 0 || incomesCount > 0,
+      periodsCount,
+      transactionsCount,
+      incomesCount,
+      message: `Migrasi berhasil: ${transactionsCount} transaksi & ${incomesCount} budget dipindahkan ke PostgreSQL.`,
+    };
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Terjadi kesalahan saat migrasi ke PostgreSQL.';
+    console.error('[Migration] Gagal migrasi localStorage ke Postgres:', err);
+    return {
+      migrated: false,
+      periodsCount: 0,
+      transactionsCount: 0,
+      incomesCount: 0,
+      message,
+    };
+  }
+}

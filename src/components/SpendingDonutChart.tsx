@@ -1,34 +1,41 @@
 import React, { useState, useMemo } from 'react';
 import { Eye, EyeOff, Sparkles, ChevronDown } from 'lucide-react';
-import type { Transaction, CategoryId } from '../types';
+import type { Transaction, CategoryId, PeriodType } from '../types';
 import { CATEGORIES } from '../constants/categories';
 import {
   formatRupiah,
-  getRecentMonthOptions,
+  getRecentPeriodOptions,
+  isDateInPeriod,
 } from '../utils/format';
 
 interface SpendingDonutChartProps {
   transactions: Transaction[];
   selectedMonth: string;
+  periodType: PeriodType;
   onSelectMonth: (month: string) => void;
+  onChangePeriodType: (type: PeriodType) => void;
   isPrivacyMode: boolean;
   onTogglePrivacy: () => void;
   onOpenStoryModal: () => void;
+  isLoading?: boolean;
 }
 
 export const SpendingDonutChart: React.FC<SpendingDonutChartProps> = ({
   transactions,
   selectedMonth,
+  periodType,
   onSelectMonth,
+  onChangePeriodType,
   isPrivacyMode,
   onTogglePrivacy,
   onOpenStoryModal,
+  isLoading = false,
 }) => {
   const [hoveredCategoryId, setHoveredCategoryId] = useState<CategoryId | null>(null);
 
-  // Filter transactions for selected month
+  // Filter transactions for selected period (bulanan atau mingguan)
   const filteredTransactions = useMemo(() => {
-    return transactions.filter((t) => t.date.startsWith(selectedMonth));
+    return transactions.filter((t) => isDateInPeriod(t.date, selectedMonth));
   }, [transactions, selectedMonth]);
 
   // Aggregate spending by category
@@ -82,40 +89,74 @@ export const SpendingDonutChart: React.FC<SpendingDonutChartProps> = ({
     ? categoryData.find((c) => c.id === hoveredCategoryId)
     : null;
 
-  const monthOptions = useMemo(() => getRecentMonthOptions(), []);
+  const periodOptions = useMemo(() => getRecentPeriodOptions(periodType), [periodType]);
 
   return (
     <div className="bg-white border-2 border-[#1E232A] rounded-3xl p-5 md:p-6 card-tactile space-y-4">
-      {/* Header with Title & Month Selector Dropdown */}
+      {/* Header with Title, Period Type Switcher & Period Selector Dropdown */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b-2 border-[#E6E0D4]">
         <div>
           <h3 className="text-base font-extrabold text-[#1E232A]">Larinya Duit Lu</h3>
         </div>
 
-        {/* Dropdown Pemilih Bulan */}
-        <div className="relative inline-block self-start sm:self-auto">
-          <select
-            value={selectedMonth}
-            onChange={(e) => onSelectMonth(e.target.value)}
-            className="appearance-none bg-[#F8F5EE] hover:bg-[#F2EDE2] border-2 border-[#1E232A] rounded-xl pl-3 pr-8 py-1.5 text-xs font-black text-[#1E232A] cursor-pointer focus:outline-none shadow-[2px_2px_0px_#1E232A]"
-          >
-            {monthOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <ChevronDown
-            size={14}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#1E232A] pointer-events-none"
-          />
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {/* Toggle Bulanan / Mingguan */}
+          <div className="inline-flex p-0.5 bg-[#F8F5EE] border-2 border-[#1E232A] rounded-xl">
+            <button
+              type="button"
+              onClick={() => onChangePeriodType('monthly')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-colors cursor-pointer ${
+                periodType === 'monthly'
+                  ? 'bg-[#1E232A] text-white'
+                  : 'text-[#1E232A] hover:bg-white'
+              }`}
+            >
+              Bulanan
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePeriodType('weekly')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-colors cursor-pointer ${
+                periodType === 'weekly'
+                  ? 'bg-[#1E232A] text-white'
+                  : 'text-[#1E232A] hover:bg-white'
+              }`}
+            >
+              Mingguan
+            </button>
+          </div>
+
+          {/* Dropdown Pemilih Periode */}
+          <div className="relative inline-block">
+            <select
+              value={selectedMonth}
+              onChange={(e) => onSelectMonth(e.target.value)}
+              className="appearance-none bg-[#F8F5EE] hover:bg-[#F2EDE2] border-2 border-[#1E232A] rounded-xl pl-3 pr-8 py-1.5 text-xs font-black text-[#1E232A] cursor-pointer focus:outline-none shadow-[2px_2px_0px_#1E232A]"
+            >
+              {periodOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={14}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#1E232A] pointer-events-none"
+            />
+          </div>
         </div>
       </div>
 
-      {totalSpent === 0 ? (
+      {isLoading ? (
+        <div className="py-12 text-center bg-[#F8F5EE] border-2 border-dashed border-[#1E232A]/20 rounded-2xl animate-pulse">
+          <p className="text-xs font-black text-[#64748B] uppercase tracking-wider">
+            Memuat data dari database...
+          </p>
+        </div>
+      ) : totalSpent === 0 ? (
         <div className="py-10 text-center bg-[#F8F5EE] border-2 border-dashed border-[#1E232A]/20 rounded-2xl">
           <p className="text-sm font-bold text-[#1E232A] mb-1">
-            Belum ada jajan di bulan ini 🍃
+            Belum ada jajan di {periodType === 'weekly' ? 'minggu' : 'bulan'} ini 🍃
           </p>
           <p className="text-xs text-[#64748B]">
             Grafik akan otomatis muncul saat ada catatan pengeluaran.

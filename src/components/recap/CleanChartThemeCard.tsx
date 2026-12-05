@@ -5,6 +5,7 @@ import {
   formatRupiah,
   formatCurrentMonthYear,
   getCurrentMonthPrefix,
+  isDateInPeriod,
 } from '../../utils/format';
 
 interface CleanChartThemeCardProps {
@@ -65,7 +66,7 @@ export const CleanChartThemeCard: React.FC<CleanChartThemeCardProps> = ({
   const donutCircumference = 2 * Math.PI * donutRadius;
 
   const { currentTransactions, totalSpent, sortedCategories, slices } = useMemo(() => {
-    const current = transactions.filter((t) => t.date.startsWith(currentMonth));
+    const current = transactions.filter((t) => isDateInPeriod(t.date, currentMonth));
     const spent = current.reduce((acc, t) => acc + t.amount, 0);
 
     const categoryTotals: Record<CategoryId, number> = {

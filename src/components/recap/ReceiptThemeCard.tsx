@@ -6,6 +6,7 @@ import {
   formatCurrentMonthYear,
   getCurrentMonthPrefix,
   getTodayFormattedUpper,
+  isDateInPeriod,
 } from '../../utils/format';
 
 interface ReceiptThemeCardProps {
@@ -26,7 +27,7 @@ export const ReceiptThemeCard: React.FC<ReceiptThemeCardProps> = ({
 
   const { currentTransactions, totalSpent, remainingBudget, categoryTotals, activeCategories } =
     useMemo(() => {
-      const current = transactions.filter((t) => t.date.startsWith(currentMonth));
+      const current = transactions.filter((t) => isDateInPeriod(t.date, currentMonth));
       const spent = current.reduce((acc, t) => acc + t.amount, 0);
       const remaining = monthlyBudget - spent;
 

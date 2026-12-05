@@ -1,102 +1,431 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import type { Transaction, CategoryId, BackupData } from '../types';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import type {
+  BudgetPeriod,
+  BackupData,
+  CategoryId,
+  IncomeEntry,
+  PeriodType,
+  Transaction,
+} from '../types';
+import { isSupabaseConfigured, supabaseConfigError } from '../lib/supabase';
 import {
-  loadTransactionsFromStorage,
-  saveTransactionsToStorage,
-  loadBudgetFromStorage,
-  saveBudgetToStorage,
-  isValidTransaction,
+  addIncomeEntry,
+  createTransaction,
+  fetchIncomeEntriesByPeriod,
+  fetchTransactionsByPeriod,
+  getOrCreatePeriod,
+  importPeriodDataToPostgres,
+  migrateLegacyLocalStorageToPostgres,
+  removeIncomeEntry,
+  removeTransaction,
+  replacePeriodBudget,
+} from '../services/financeRepository';
+import {
   DEFAULT_BUDGET,
+  isValidTransaction,
+  loadBudgetFromStorage,
+  loadTransactionsFromStorage,
+  saveBudgetToStorage,
+  saveTransactionsToStorage,
 } from '../utils/storage';
+import {
+  getCurrentPeriodKey,
+  getPeriodKeyFromDate,
+  getTodayDateString,
+  isDateInPeriod,
+} from '../utils/format';
 
 export interface ImportResult {
   success: boolean;
   message: string;
 }
 
+// Guard module-level agar migrasi 1x tidak berjalan ganda pada React StrictMode
+let migrationPromise: Promise<{ migrated: boolean; message: string }> | null = null;
+
+function runOnceMigration() {
+  if (!migrationPromise) {
+    migrationPromise = migrateLegacyLocalStorageToPostgres();
+  }
+  return migrationPromise;
+}
+
 export function useExpenseStore() {
-  // Lazy initial state membaca langsung dari localStorage saat initial render
-  const [transactions, setTransactions] = useState<Transaction[]>(() => {
-    try {
-      return loadTransactionsFromStorage();
-    } catch (err) {
-      console.error('Error saat inisialisasi state transaksi:', err);
-      return [];
-    }
-  });
+  const [periodType, setPeriodTypeState] = useState<PeriodType>('monthly');
+  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>(() =>
+    getCurrentPeriodKey('monthly')
+  );
+  const [activePeriod, setActivePeriod] = useState<BudgetPeriod | null>(null);
 
-  const [monthlyBudget, setMonthlyBudget] = useState<number>(() => {
-    try {
-      return loadBudgetFromStorage();
-    } catch (err) {
-      console.error('Error saat inisialisasi state budget:', err);
-      return DEFAULT_BUDGET;
-    }
-  });
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [incomeEntries, setIncomeEntries] = useState<IncomeEntry[]>([]);
 
-  // Guard ref agar initial mount tidak memicu penimpaan data di localStorage
-  const isMountedTx = useRef<boolean>(false);
-  const isMountedBudget = useRef<boolean>(false);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [migrationNotice, setMigrationNotice] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
-  // Sync transactions ke localStorage hanya saat state transaksi berubah setelah initial mount
+  // Ref untuk membaca state terbaru pada rollback async tanpa stale closure
+  const transactionsRef = useRef<Transaction[]>(transactions);
+  const incomeEntriesRef = useRef<IncomeEntry[]>(incomeEntries);
+  const activePeriodRef = useRef<BudgetPeriod | null>(activePeriod);
+
   useEffect(() => {
-    if (!isMountedTx.current) {
-      isMountedTx.current = true;
-      return;
-    }
-    saveTransactionsToStorage(transactions);
-  }, [transactions]);
+    transactionsRef.current = transactions;
+    incomeEntriesRef.current = incomeEntries;
+    activePeriodRef.current = activePeriod;
+  }, [transactions, incomeEntries, activePeriod]);
 
-  // Sync budget ke localStorage hanya saat state budget berubah setelah initial mount
+  // Total budget/pemasukan untuk periode aktif
+  const monthlyBudget = useMemo(() => {
+    return incomeEntries.reduce((sum, item) => sum + item.amount, 0);
+  }, [incomeEntries]);
+
+  const setPeriodType = useCallback((nextType: PeriodType) => {
+    setPeriodTypeState(nextType);
+    setSelectedPeriodKey(getCurrentPeriodKey(nextType));
+  }, []);
+
+  const clearError = useCallback(() => setError(null), []);
+  const clearMigrationNotice = useCallback(() => setMigrationNotice(null), []);
+  const retrySync = useCallback(() => setReloadNonce((n) => n + 1), []);
+
+  // Load periode aktif, transaksi, & pemasukan dari PostgreSQL (atau fallback lokal bila env belum diisi)
   useEffect(() => {
-    if (!isMountedBudget.current) {
-      isMountedBudget.current = true;
-      return;
-    }
-    saveBudgetToStorage(monthlyBudget);
-  }, [monthlyBudget]);
+    let isCancelled = false;
 
-  // Aksi menambah transaksi baru
+    async function loadPeriodData() {
+      setIsLoading(true);
+
+      if (!isSupabaseConfigured) {
+        // Fallback aman agar UI tetap bisa dipakai tanpa crash jika .env.local belum diisi
+        const localTxs = loadTransactionsFromStorage().filter((t) =>
+          isDateInPeriod(t.date, selectedPeriodKey)
+        );
+        const localBudget = loadBudgetFromStorage();
+
+        if (!isCancelled) {
+          setActivePeriod({
+            id: `local-${selectedPeriodKey}`,
+            periodKey: selectedPeriodKey,
+            periodType,
+            createdAt: new Date().toISOString(),
+          });
+          setTransactions(localTxs);
+          setIncomeEntries([
+            {
+              id: `local-income-${selectedPeriodKey}`,
+              periodId: `local-${selectedPeriodKey}`,
+              title: periodType === 'weekly' ? 'Anggaran Mingguan (Lokal)' : 'Anggaran Bulanan (Lokal)',
+              amount: localBudget,
+              date: getTodayDateString(),
+              createdAt: Date.now(),
+            },
+          ]);
+          setError(supabaseConfigError);
+          setIsLoading(false);
+        }
+        return;
+      }
+
+      try {
+        setError(null);
+
+        // Jalankan migrasi 1x dari localStorage lama sebelum fetch pertama
+        const migrationRes = await runOnceMigration();
+        if (!isCancelled && migrationRes.migrated) {
+          setMigrationNotice(migrationRes.message);
+        }
+
+        const period = await getOrCreatePeriod(selectedPeriodKey, periodType);
+        const [txList, incList] = await Promise.all([
+          fetchTransactionsByPeriod(period.id),
+          fetchIncomeEntriesByPeriod(period.id),
+        ]);
+
+        if (!isCancelled) {
+          setActivePeriod(period);
+          setTransactions(txList);
+          setIncomeEntries(incList);
+        }
+      } catch (err) {
+        if (!isCancelled) {
+          const message =
+            err instanceof Error
+              ? err.message
+              : 'Gagal terhubung ke database PostgreSQL.';
+          setError(message);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadPeriodData();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [periodType, selectedPeriodKey, reloadNonce]);
+
+  // Tambah transaksi dengan Optimistic UI
   const addTransaction = useCallback(
-    (newTx: {
+    async (newTx: {
       title: string;
       amount: number;
       categoryId: CategoryId;
       date: string;
     }) => {
-      const transaction: Transaction = {
-        id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      const targetPeriodKey = getPeriodKeyFromDate(newTx.date, periodType);
+      const belongsToCurrentView = targetPeriodKey === selectedPeriodKey;
+      const tempId = `temp-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const optimisticTx: Transaction = {
+        id: tempId,
+        periodId: activePeriodRef.current?.id,
         title: newTx.title.trim(),
-        amount: newTx.amount,
+        amount: Math.round(newTx.amount),
         categoryId: newTx.categoryId,
         date: newTx.date,
         createdAt: Date.now(),
       };
 
-      setTransactions((prev) => [transaction, ...prev]);
+      if (!isSupabaseConfigured) {
+        const allLocal = loadTransactionsFromStorage();
+        const nextAll = [optimisticTx, ...allLocal];
+        saveTransactionsToStorage(nextAll);
+        if (belongsToCurrentView) {
+          setTransactions((prev) => [optimisticTx, ...prev]);
+        }
+        return;
+      }
+
+      const previousTx = transactionsRef.current;
+      if (belongsToCurrentView) {
+        setTransactions((prev) => [optimisticTx, ...prev]);
+      }
+
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        const targetPeriod =
+          belongsToCurrentView && activePeriodRef.current
+            ? activePeriodRef.current
+            : await getOrCreatePeriod(targetPeriodKey, periodType);
+
+        const created = await createTransaction({
+          periodId: targetPeriod.id,
+          title: newTx.title,
+          amount: newTx.amount,
+          categoryId: newTx.categoryId,
+          date: newTx.date,
+        });
+
+        if (belongsToCurrentView) {
+          setTransactions((prev) =>
+            prev.map((item) => (item.id === tempId ? created : item))
+          );
+        }
+      } catch (err) {
+        if (belongsToCurrentView) {
+          setTransactions(previousTx);
+        }
+        setError(
+          err instanceof Error ? err.message : 'Gagal menyimpan transaksi ke database.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
     },
-    []
+    [periodType, selectedPeriodKey]
   );
 
-  // Aksi menghapus transaksi
-  const deleteTransaction = useCallback((id: string) => {
-    setTransactions((prev) => prev.filter((t) => t.id !== id));
-  }, []);
+  // Hapus transaksi dengan Optimistic UI + Rollback otomatis saat gagal
+  const deleteTransaction = useCallback(async (id: string) => {
+    if (!isSupabaseConfigured) {
+      const nextAll = loadTransactionsFromStorage().filter((t) => t.id !== id);
+      saveTransactionsToStorage(nextAll);
+      setTransactions((prev) => prev.filter((t) => t.id !== id));
+      return;
+    }
 
-  // Aksi memperbarui budget bulanan
-  const saveBudget = useCallback((newBudget: number) => {
-    if (typeof newBudget === 'number' && Number.isFinite(newBudget) && newBudget > 0) {
-      setMonthlyBudget(newBudget);
+    const previousTx = transactionsRef.current;
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    setIsSyncing(true);
+    setError(null);
+
+    try {
+      await removeTransaction(id);
+    } catch (err) {
+      setTransactions(previousTx);
+      setError(
+        err instanceof Error ? err.message : 'Gagal menghapus transaksi dari database.'
+      );
+    } finally {
+      setIsSyncing(false);
     }
   }, []);
 
-  // Fitur Export Backup (JSON)
+  // Tambah pemasukan / top-up saldo pada periode aktif dengan Optimistic UI
+  const addIncome = useCallback(
+    async (newIncome: { title: string; amount: number; date: string }) => {
+      const cleanAmount = Math.round(newIncome.amount);
+      if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) return;
+
+      const tempId = `temp-inc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const currentPeriodId = activePeriodRef.current?.id ?? `local-${selectedPeriodKey}`;
+
+      const optimisticIncome: IncomeEntry = {
+        id: tempId,
+        periodId: currentPeriodId,
+        title: newIncome.title.trim() || 'Top-Up Saldo',
+        amount: cleanAmount,
+        date: newIncome.date || getTodayDateString(),
+        createdAt: Date.now(),
+      };
+
+      if (!isSupabaseConfigured) {
+        const nextIncomes = [optimisticIncome, ...incomeEntriesRef.current];
+        setIncomeEntries(nextIncomes);
+        saveBudgetToStorage(nextIncomes.reduce((s, i) => s + i.amount, 0));
+        return;
+      }
+
+      const previousIncomes = incomeEntriesRef.current;
+      setIncomeEntries((prev) => [optimisticIncome, ...prev]);
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        const period =
+          activePeriodRef.current ??
+          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+        if (!activePeriodRef.current) {
+          setActivePeriod(period);
+        }
+
+        const created = await addIncomeEntry({
+          periodId: period.id,
+          title: optimisticIncome.title,
+          amount: cleanAmount,
+          date: optimisticIncome.date,
+        });
+
+        setIncomeEntries((prev) =>
+          prev.map((item) => (item.id === tempId ? created : item))
+        );
+      } catch (err) {
+        setIncomeEntries(previousIncomes);
+        setError(
+          err instanceof Error ? err.message : 'Gagal menambahkan pemasukan ke database.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [periodType, selectedPeriodKey]
+  );
+
+  // Hapus satu entri pemasukan dengan Optimistic UI
+  const deleteIncome = useCallback(async (id: string) => {
+    if (!isSupabaseConfigured) {
+      const nextIncomes = incomeEntriesRef.current.filter((i) => i.id !== id);
+      setIncomeEntries(nextIncomes);
+      const nextTotal = nextIncomes.reduce((s, i) => s + i.amount, 0);
+      if (nextTotal > 0) saveBudgetToStorage(nextTotal);
+      return;
+    }
+
+    const previousIncomes = incomeEntriesRef.current;
+    setIncomeEntries((prev) => prev.filter((i) => i.id !== id));
+    setIsSyncing(true);
+    setError(null);
+
+    try {
+      await removeIncomeEntry(id);
+    } catch (err) {
+      setIncomeEntries(previousIncomes);
+      setError(
+        err instanceof Error ? err.message : 'Gagal menghapus pemasukan dari database.'
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  // Set ulang total budget periode secara cepat (replace income_entries dengan 1 entri dasar)
+  const saveBudget = useCallback(
+    async (newBudget: number) => {
+      const cleanBudget = Math.round(newBudget);
+      if (!Number.isFinite(cleanBudget) || cleanBudget <= 0) return;
+
+      const label =
+        periodType === 'weekly' ? 'Anggaran Mingguan' : 'Anggaran Bulanan';
+      const today = getTodayDateString();
+      const tempId = `temp-budget-${Date.now()}`;
+
+      const optimisticEntry: IncomeEntry = {
+        id: tempId,
+        periodId: activePeriodRef.current?.id ?? `local-${selectedPeriodKey}`,
+        title: label,
+        amount: cleanBudget,
+        date: today,
+        createdAt: Date.now(),
+      };
+
+      if (!isSupabaseConfigured) {
+        setIncomeEntries([optimisticEntry]);
+        saveBudgetToStorage(cleanBudget);
+        return;
+      }
+
+      const previousIncomes = incomeEntriesRef.current;
+      setIncomeEntries([optimisticEntry]);
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        const period =
+          activePeriodRef.current ??
+          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+        if (!activePeriodRef.current) {
+          setActivePeriod(period);
+        }
+
+        const saved = await replacePeriodBudget({
+          periodId: period.id,
+          amount: cleanBudget,
+          date: today,
+          title: label,
+        });
+
+        setIncomeEntries([saved]);
+      } catch (err) {
+        setIncomeEntries(previousIncomes);
+        setError(
+          err instanceof Error ? err.message : 'Gagal menyimpan target budget ke database.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [periodType, selectedPeriodKey]
+  );
+
+  // Ekspor Backup JSON (kompatibel v1 + metadata Fase 1)
   const exportBackupData = useCallback(() => {
     try {
       const backupPayload: BackupData = {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
+        periodType,
+        periodKey: selectedPeriodKey,
         monthlyBudget,
+        incomeEntries,
         transactions,
       };
 
@@ -107,21 +436,19 @@ export function useExpenseStore() {
       const link = document.createElement('a');
       const today = new Date().toISOString().slice(0, 10);
       link.href = url;
-      link.download = `dompet-recap-backup-${today}.json`;
+      link.download = `dompet-recap-backup-${selectedPeriodKey}-${today}.json`;
       link.click();
 
-      // Bersihkan memory object URL setelah trigger download
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       console.error('Gagal mengekspor data backup:', err);
-      alert('Maaf, terjadi kendala saat mengekspor file backup.');
+      setError('Maaf, terjadi kendala saat mengekspor file backup.');
     }
-  }, [monthlyBudget, transactions]);
+  }, [periodType, selectedPeriodKey, monthlyBudget, incomeEntries, transactions]);
 
-  // Fitur Import Backup (JSON) dengan validasi skema ketat
+  // Impor Backup JSON (mendukung skema v1 & v2 ke periode aktif)
   const importBackupData = useCallback(
     async (file: File): Promise<ImportResult> => {
-      // Validasi tipe file dasar
       if (!file.name.endsWith('.json') && file.type !== 'application/json') {
         return {
           success: false,
@@ -142,7 +469,6 @@ export function useExpenseStore() {
           };
         }
 
-        // Validasi struktur objek utama
         if (!parsed || typeof parsed !== 'object') {
           return {
             success: false,
@@ -151,8 +477,6 @@ export function useExpenseStore() {
         }
 
         const data = parsed as Record<string, unknown>;
-
-        // Validasi versi skema & keberadaan data
         if (typeof data.version !== 'number' || data.version < 1) {
           return {
             success: false,
@@ -160,17 +484,6 @@ export function useExpenseStore() {
           };
         }
 
-        // Validasi budget bulanan
-        let importedBudget = DEFAULT_BUDGET;
-        if (
-          typeof data.monthlyBudget === 'number' &&
-          Number.isFinite(data.monthlyBudget) &&
-          data.monthlyBudget > 0
-        ) {
-          importedBudget = data.monthlyBudget;
-        }
-
-        // Validasi array transaksi
         if (!Array.isArray(data.transactions)) {
           return {
             success: false,
@@ -178,37 +491,137 @@ export function useExpenseStore() {
           };
         }
 
-        // Validasi setiap item transaksi
         const validTransactions: Transaction[] = data.transactions.filter(isValidTransaction);
 
-        // Timpa state aktif
-        setTransactions(validTransactions);
-        setMonthlyBudget(importedBudget);
+        // Siapkan entri pemasukan dari backup v2 (incomeEntries) atau fallback v1 (monthlyBudget)
+        let importedIncomes: Array<{ title: string; amount: number; date: string }> = [];
+        if (Array.isArray(data.incomeEntries) && data.incomeEntries.length > 0) {
+          importedIncomes = data.incomeEntries
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item) => ({
+              title:
+                typeof item.title === 'string' && item.title.trim().length > 0
+                  ? item.title.trim()
+                  : 'Pemasukan Backup',
+              amount: Number(item.amount),
+              date:
+                typeof item.date === 'string' && item.date.length === 10
+                  ? item.date
+                  : getTodayDateString(),
+            }))
+            .filter((item) => Number.isFinite(item.amount) && item.amount > 0);
+        }
 
-        // Simpan langsung ke localStorage agar langsung persisten
-        saveTransactionsToStorage(validTransactions);
-        saveBudgetToStorage(importedBudget);
+        if (importedIncomes.length === 0) {
+          const fallbackBudget =
+            typeof data.monthlyBudget === 'number' &&
+            Number.isFinite(data.monthlyBudget) &&
+            data.monthlyBudget > 0
+              ? data.monthlyBudget
+              : DEFAULT_BUDGET;
+
+          importedIncomes = [
+            {
+              title: 'Budget (Backup)',
+              amount: fallbackBudget,
+              date: getTodayDateString(),
+            },
+          ];
+        }
+
+        if (!isSupabaseConfigured) {
+          saveTransactionsToStorage(validTransactions);
+          const totalBudget = importedIncomes.reduce((s, i) => s + i.amount, 0);
+          saveBudgetToStorage(totalBudget);
+          setTransactions(
+            validTransactions.filter((t) => isDateInPeriod(t.date, selectedPeriodKey))
+          );
+          setIncomeEntries(
+            importedIncomes.map((inc, idx) => ({
+              id: `local-imp-${Date.now()}-${idx}`,
+              periodId: `local-${selectedPeriodKey}`,
+              title: inc.title,
+              amount: inc.amount,
+              date: inc.date,
+              createdAt: Date.now(),
+            }))
+          );
+          return {
+            success: true,
+            message: `Berhasil memulihkan ${validTransactions.length} transaksi ke mode lokal.`,
+          };
+        }
+
+        setIsSyncing(true);
+        const period =
+          activePeriodRef.current ??
+          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+        if (!activePeriodRef.current) {
+          setActivePeriod(period);
+        }
+
+        const restored = await importPeriodDataToPostgres({
+          periodId: period.id,
+          transactions: validTransactions.map((t) => ({
+            title: t.title,
+            amount: t.amount,
+            categoryId: t.categoryId,
+            date: t.date,
+          })),
+          incomes: importedIncomes,
+        });
+
+        setTransactions(restored.transactions);
+        setIncomeEntries(restored.incomes);
 
         return {
           success: true,
-          message: `Berhasil memulihkan ${validTransactions.length} transaksi & target budget!`,
+          message: `Berhasil memulihkan ${restored.transactions.length} transaksi & ${restored.incomes.length} pemasukan ke PostgreSQL!`,
         };
       } catch (err) {
         console.error('Gagal mengimpor file backup:', err);
         return {
           success: false,
-          message: 'Terjadi kesalahan sistem saat memproses file backup.',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Terjadi kesalahan saat memproses file backup.',
         };
+      } finally {
+        setIsSyncing(false);
       }
     },
-    []
+    [periodType, selectedPeriodKey]
   );
 
   return {
+    // Period state
+    periodType,
+    selectedPeriodKey,
+    activePeriod,
+    setPeriodType,
+    setSelectedPeriodKey,
+
+    // Financial state
     transactions,
+    incomeEntries,
     monthlyBudget,
+
+    // Async UI status
+    isLoading,
+    isSyncing,
+    error,
+    migrationNotice,
+    isCloudEnabled: isSupabaseConfigured,
+    clearError,
+    clearMigrationNotice,
+    retrySync,
+
+    // Actions
     addTransaction,
     deleteTransaction,
+    addIncome,
+    deleteIncome,
     saveBudget,
     exportBackupData,
     importBackupData,

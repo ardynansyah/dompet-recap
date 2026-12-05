@@ -14,13 +14,32 @@ export interface Category {
   textColor: string;  // High-contrast text color (e.g. #C83214)
 }
 
+export type PeriodType = 'monthly' | 'weekly';
+
+export interface BudgetPeriod {
+  id: string;             // UUID dari PostgreSQL
+  periodKey: string;      // Format 'YYYY-MM' atau 'YYYY-Www' (misal '2026-12' / '2026-W49')
+  periodType: PeriodType;
+  createdAt: string;      // ISO TIMESTAMPTZ
+}
+
+export interface IncomeEntry {
+  id: string;             // UUID dari PostgreSQL (atau temp ID saat optimistic update)
+  periodId: string;       // FK -> budget_periods.id
+  title: string;
+  amount: number;
+  date: string;           // Format 'YYYY-MM-DD'
+  createdAt: number;      // Epoch ms
+}
+
 export interface Transaction {
-  id: string;
+  id: string;             // UUID dari PostgreSQL (atau temp ID saat optimistic update)
+  periodId?: string;      // FK -> budget_periods.id (opsional demi kompatibilitas backup v1)
   title: string;
   amount: number;
   categoryId: CategoryId;
-  date: string; // Format 'YYYY-MM-DD'
-  createdAt: number;
+  date: string;           // Format 'YYYY-MM-DD'
+  createdAt: number;      // Epoch ms
 }
 
 export interface BudgetSettings {
@@ -41,6 +60,17 @@ export interface WalletStatusInfo {
 export interface BackupData {
   version: number;
   exportedAt: string;
+  periodType?: PeriodType;
+  periodKey?: string;
   monthlyBudget: number;
+  incomeEntries?: IncomeEntry[];
   transactions: Transaction[];
+}
+
+export interface MigrationResult {
+  migrated: boolean;
+  periodsCount: number;
+  transactionsCount: number;
+  incomesCount: number;
+  message: string;
 }
