@@ -40,17 +40,26 @@ export interface ImportResult {
   message: string;
 }
 
-// Guard module-level agar migrasi 1x tidak berjalan ganda pada React StrictMode
-let migrationPromise: Promise<{ migrated: boolean; message: string }> | null = null;
+const MAX_TITLE_LENGTH = 120;
+const MAX_AMOUNT = 1_000_000_000_000;
 
-function runOnceMigration() {
-  if (!migrationPromise) {
-    migrationPromise = migrateLegacyLocalStorageToPostgres();
+// Guard module-level per userId agar migrasi 1x tidak berjalan ganda pada React StrictMode
+const migrationPromisesByUser = new Map<
+  string,
+  Promise<{ migrated: boolean; message: string }>
+>();
+
+function runOnceMigration(userId: string) {
+  const existing = migrationPromisesByUser.get(userId);
+  if (existing) {
+    return existing;
   }
-  return migrationPromise;
+  const promise = migrateLegacyLocalStorageToPostgres(userId);
+  migrationPromisesByUser.set(userId, promise);
+  return promise;
 }
 
-export function useExpenseStore() {
+export function useExpenseStore(userId: string) {
   const [periodType, setPeriodTypeState] = useState<PeriodType>('monthly');
   const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>(() =>
     getCurrentPeriodKey('monthly')
@@ -70,6 +79,7 @@ export function useExpenseStore() {
   const transactionsRef = useRef<Transaction[]>(transactions);
   const incomeEntriesRef = useRef<IncomeEntry[]>(incomeEntries);
   const activePeriodRef = useRef<BudgetPeriod | null>(activePeriod);
+  const loadedUserIdRef = useRef<string>(userId);
 
   useEffect(() => {
     transactionsRef.current = transactions;
@@ -91,15 +101,32 @@ export function useExpenseStore() {
   const clearMigrationNotice = useCallback(() => setMigrationNotice(null), []);
   const retrySync = useCallback(() => setReloadNonce((n) => n + 1), []);
 
-  // Load periode aktif, transaksi, & pemasukan dari PostgreSQL (atau fallback lokal bila env belum diisi)
+  // Load periode aktif, transaksi, & pemasukan milik userId dari PostgreSQL
   useEffect(() => {
     let isCancelled = false;
 
     async function loadPeriodData() {
+      // Reset state bila userId berganti agar data akun sebelumnya tidak pernah tersisa di memori UI
+      if (loadedUserIdRef.current !== userId) {
+        loadedUserIdRef.current = userId;
+        activePeriodRef.current = null;
+        transactionsRef.current = [];
+        incomeEntriesRef.current = [];
+        setActivePeriod(null);
+        setTransactions([]);
+        setIncomeEntries([]);
+        setError(null);
+        setMigrationNotice(null);
+      }
+
+      if (!userId) {
+        setIsLoading(false);
+        return;
+      }
+
       setIsLoading(true);
 
       if (!isSupabaseConfigured) {
-        // Fallback aman agar UI tetap bisa dipakai tanpa crash jika .env.local belum diisi
         const localTxs = loadTransactionsFromStorage().filter((t) =>
           isDateInPeriod(t.date, selectedPeriodKey)
         );
@@ -107,7 +134,8 @@ export function useExpenseStore() {
 
         if (!isCancelled) {
           setActivePeriod({
-            id: `local-${selectedPeriodKey}`,
+            id: `local-${userId}-${selectedPeriodKey}`,
+            userId,
             periodKey: selectedPeriodKey,
             periodType,
             createdAt: new Date().toISOString(),
@@ -116,8 +144,11 @@ export function useExpenseStore() {
           setIncomeEntries([
             {
               id: `local-income-${selectedPeriodKey}`,
-              periodId: `local-${selectedPeriodKey}`,
-              title: periodType === 'weekly' ? 'Anggaran Mingguan (Lokal)' : 'Anggaran Bulanan (Lokal)',
+              periodId: `local-${userId}-${selectedPeriodKey}`,
+              title:
+                periodType === 'weekly'
+                  ? 'Anggaran Mingguan (Lokal)'
+                  : 'Anggaran Bulanan (Lokal)',
               amount: localBudget,
               date: getTodayDateString(),
               createdAt: Date.now(),
@@ -132,13 +163,13 @@ export function useExpenseStore() {
       try {
         setError(null);
 
-        // Jalankan migrasi 1x dari localStorage lama sebelum fetch pertama
-        const migrationRes = await runOnceMigration();
+        // Jalankan migrasi 1x per user dari localStorage lama sebelum fetch pertama
+        const migrationRes = await runOnceMigration(userId);
         if (!isCancelled && migrationRes.migrated) {
           setMigrationNotice(migrationRes.message);
         }
 
-        const period = await getOrCreatePeriod(selectedPeriodKey, periodType);
+        const period = await getOrCreatePeriod(userId, selectedPeriodKey, periodType);
         const [txList, incList] = await Promise.all([
           fetchTransactionsByPeriod(period.id),
           fetchIncomeEntriesByPeriod(period.id),
@@ -169,7 +200,7 @@ export function useExpenseStore() {
     return () => {
       isCancelled = true;
     };
-  }, [periodType, selectedPeriodKey, reloadNonce]);
+  }, [userId, periodType, selectedPeriodKey, reloadNonce]);
 
   // Tambah transaksi dengan Optimistic UI
   const addTransaction = useCallback(
@@ -179,6 +210,13 @@ export function useExpenseStore() {
       categoryId: CategoryId;
       date: string;
     }) => {
+      const cleanTitle = newTx.title.trim().slice(0, MAX_TITLE_LENGTH);
+      const cleanAmount = Math.round(newTx.amount);
+      if (!cleanTitle || !Number.isFinite(cleanAmount) || cleanAmount <= 0 || cleanAmount > MAX_AMOUNT) {
+        setError('Pastikan keterangan terisi (maks. 120 karakter) dan nominal valid.');
+        return;
+      }
+
       const targetPeriodKey = getPeriodKeyFromDate(newTx.date, periodType);
       const belongsToCurrentView = targetPeriodKey === selectedPeriodKey;
       const tempId = `temp-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -186,8 +224,8 @@ export function useExpenseStore() {
       const optimisticTx: Transaction = {
         id: tempId,
         periodId: activePeriodRef.current?.id,
-        title: newTx.title.trim(),
-        amount: Math.round(newTx.amount),
+        title: cleanTitle,
+        amount: cleanAmount,
         categoryId: newTx.categoryId,
         date: newTx.date,
         createdAt: Date.now(),
@@ -215,12 +253,12 @@ export function useExpenseStore() {
         const targetPeriod =
           belongsToCurrentView && activePeriodRef.current
             ? activePeriodRef.current
-            : await getOrCreatePeriod(targetPeriodKey, periodType);
+            : await getOrCreatePeriod(userId, targetPeriodKey, periodType);
 
         const created = await createTransaction({
           periodId: targetPeriod.id,
-          title: newTx.title,
-          amount: newTx.amount,
+          title: cleanTitle,
+          amount: cleanAmount,
           categoryId: newTx.categoryId,
           date: newTx.date,
         });
@@ -241,7 +279,7 @@ export function useExpenseStore() {
         setIsSyncing(false);
       }
     },
-    [periodType, selectedPeriodKey]
+    [userId, periodType, selectedPeriodKey]
   );
 
   // Hapus transaksi dengan Optimistic UI + Rollback otomatis saat gagal
@@ -274,15 +312,19 @@ export function useExpenseStore() {
   const addIncome = useCallback(
     async (newIncome: { title: string; amount: number; date: string }) => {
       const cleanAmount = Math.round(newIncome.amount);
-      if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) return;
+      if (!Number.isFinite(cleanAmount) || cleanAmount <= 0 || cleanAmount > MAX_AMOUNT) {
+        setError('Nominal pemasukan harus lebih dari Rp 0 dan tidak melebihi batas maksimum.');
+        return;
+      }
 
+      const cleanTitle = (newIncome.title.trim() || 'Top-Up Saldo').slice(0, MAX_TITLE_LENGTH);
       const tempId = `temp-inc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const currentPeriodId = activePeriodRef.current?.id ?? `local-${selectedPeriodKey}`;
+      const currentPeriodId = activePeriodRef.current?.id ?? `local-${userId}-${selectedPeriodKey}`;
 
       const optimisticIncome: IncomeEntry = {
         id: tempId,
         periodId: currentPeriodId,
-        title: newIncome.title.trim() || 'Top-Up Saldo',
+        title: cleanTitle,
         amount: cleanAmount,
         date: newIncome.date || getTodayDateString(),
         createdAt: Date.now(),
@@ -303,7 +345,7 @@ export function useExpenseStore() {
       try {
         const period =
           activePeriodRef.current ??
-          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+          (await getOrCreatePeriod(userId, selectedPeriodKey, periodType));
         if (!activePeriodRef.current) {
           setActivePeriod(period);
         }
@@ -327,7 +369,7 @@ export function useExpenseStore() {
         setIsSyncing(false);
       }
     },
-    [periodType, selectedPeriodKey]
+    [userId, periodType, selectedPeriodKey]
   );
 
   // Hapus satu entri pemasukan dengan Optimistic UI
@@ -361,7 +403,10 @@ export function useExpenseStore() {
   const saveBudget = useCallback(
     async (newBudget: number) => {
       const cleanBudget = Math.round(newBudget);
-      if (!Number.isFinite(cleanBudget) || cleanBudget <= 0) return;
+      if (!Number.isFinite(cleanBudget) || cleanBudget <= 0 || cleanBudget > MAX_AMOUNT) {
+        setError('Nominal anggaran harus lebih dari Rp 0 dan tidak melebihi batas maksimum.');
+        return;
+      }
 
       const label =
         periodType === 'weekly' ? 'Anggaran Mingguan' : 'Anggaran Bulanan';
@@ -370,7 +415,7 @@ export function useExpenseStore() {
 
       const optimisticEntry: IncomeEntry = {
         id: tempId,
-        periodId: activePeriodRef.current?.id ?? `local-${selectedPeriodKey}`,
+        periodId: activePeriodRef.current?.id ?? `local-${userId}-${selectedPeriodKey}`,
         title: label,
         amount: cleanBudget,
         date: today,
@@ -391,7 +436,7 @@ export function useExpenseStore() {
       try {
         const period =
           activePeriodRef.current ??
-          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+          (await getOrCreatePeriod(userId, selectedPeriodKey, periodType));
         if (!activePeriodRef.current) {
           setActivePeriod(period);
         }
@@ -413,7 +458,7 @@ export function useExpenseStore() {
         setIsSyncing(false);
       }
     },
-    [periodType, selectedPeriodKey]
+    [userId, periodType, selectedPeriodKey]
   );
 
   // Ekspor Backup JSON (kompatibel v1 + metadata Fase 1)
@@ -501,7 +546,7 @@ export function useExpenseStore() {
             .map((item) => ({
               title:
                 typeof item.title === 'string' && item.title.trim().length > 0
-                  ? item.title.trim()
+                  ? item.title.trim().slice(0, MAX_TITLE_LENGTH)
                   : 'Pemasukan Backup',
               amount: Number(item.amount),
               date:
@@ -509,14 +554,17 @@ export function useExpenseStore() {
                   ? item.date
                   : getTodayDateString(),
             }))
-            .filter((item) => Number.isFinite(item.amount) && item.amount > 0);
+            .filter(
+              (item) => Number.isFinite(item.amount) && item.amount > 0 && item.amount <= MAX_AMOUNT
+            );
         }
 
         if (importedIncomes.length === 0) {
           const fallbackBudget =
             typeof data.monthlyBudget === 'number' &&
             Number.isFinite(data.monthlyBudget) &&
-            data.monthlyBudget > 0
+            data.monthlyBudget > 0 &&
+            data.monthlyBudget <= MAX_AMOUNT
               ? data.monthlyBudget
               : DEFAULT_BUDGET;
 
@@ -539,7 +587,7 @@ export function useExpenseStore() {
           setIncomeEntries(
             importedIncomes.map((inc, idx) => ({
               id: `local-imp-${Date.now()}-${idx}`,
-              periodId: `local-${selectedPeriodKey}`,
+              periodId: `local-${userId}-${selectedPeriodKey}`,
               title: inc.title,
               amount: inc.amount,
               date: inc.date,
@@ -555,7 +603,7 @@ export function useExpenseStore() {
         setIsSyncing(true);
         const period =
           activePeriodRef.current ??
-          (await getOrCreatePeriod(selectedPeriodKey, periodType));
+          (await getOrCreatePeriod(userId, selectedPeriodKey, periodType));
         if (!activePeriodRef.current) {
           setActivePeriod(period);
         }
@@ -563,7 +611,7 @@ export function useExpenseStore() {
         const restored = await importPeriodDataToPostgres({
           periodId: period.id,
           transactions: validTransactions.map((t) => ({
-            title: t.title,
+            title: t.title.trim().slice(0, MAX_TITLE_LENGTH),
             amount: t.amount,
             categoryId: t.categoryId,
             date: t.date,
@@ -591,7 +639,7 @@ export function useExpenseStore() {
         setIsSyncing(false);
       }
     },
-    [periodType, selectedPeriodKey]
+    [userId, periodType, selectedPeriodKey]
   );
 
   return {

@@ -16,8 +16,16 @@ export interface Category {
 
 export type PeriodType = 'monthly' | 'weekly';
 
+export interface UserProfile {
+  id: string;             // UUID referensi ke auth.users(id)
+  email: string;
+  fullName: string;
+  createdAt: string;      // ISO TIMESTAMPTZ
+}
+
 export interface BudgetPeriod {
   id: string;             // UUID dari PostgreSQL
+  userId: string;         // FK -> public.profiles.id
   periodKey: string;      // Format 'YYYY-MM' atau 'YYYY-Www' (misal '2026-12' / '2026-W49')
   periodType: PeriodType;
   createdAt: string;      // ISO TIMESTAMPTZ

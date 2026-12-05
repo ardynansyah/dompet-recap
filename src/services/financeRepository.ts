@@ -7,15 +7,15 @@ import type {
   PeriodType,
   Transaction,
 } from '../types';
-import {
-  DEFAULT_BUDGET,
-  isValidTransaction,
-} from '../utils/storage';
+import { DEFAULT_BUDGET, isValidTransaction } from '../utils/storage';
 import { getCurrentMonthPrefix } from '../utils/format';
 
 const LEGACY_TRANSACTIONS_KEY = 'dompet_recap_transactions_v1';
 const LEGACY_BUDGET_KEY = 'dompet_recap_budget_v1';
-const MIGRATION_FLAG_KEY = 'dompet_recap_pg_migrated_v1';
+const MIGRATION_FLAG_PREFIX = 'dompet_recap_pg_migrated_v1_';
+
+const MAX_TITLE_LENGTH = 120;
+const MAX_AMOUNT = 1_000_000_000_000;
 
 const VALID_CATEGORY_IDS: ReadonlySet<string> = new Set([
   'makan',
@@ -28,6 +28,7 @@ const VALID_CATEGORY_IDS: ReadonlySet<string> = new Set([
 
 interface DbBudgetPeriodRow {
   id: string;
+  user_id: string;
   period_key: string;
   period_type: PeriodType;
   created_at: string;
@@ -52,13 +53,33 @@ interface DbTransactionRow {
   created_at: string;
 }
 
+function getMigrationFlagKey(userId: string): string {
+  return `${MIGRATION_FLAG_PREFIX}${userId}`;
+}
+
 function normalizeCategoryId(raw: string): CategoryId {
   return VALID_CATEGORY_IDS.has(raw) ? (raw as CategoryId) : 'lainnya';
+}
+
+function sanitizeTitle(raw: string, fallback?: string): string {
+  const cleaned = raw.trim().slice(0, MAX_TITLE_LENGTH);
+  if (cleaned.length > 0) return cleaned;
+  if (fallback) return fallback.trim().slice(0, MAX_TITLE_LENGTH);
+  throw new Error('Keterangan tidak boleh kosong.');
+}
+
+function sanitizeAmount(raw: number): number {
+  const rounded = Math.round(raw);
+  if (!Number.isFinite(rounded) || rounded <= 0 || rounded > MAX_AMOUNT) {
+    throw new Error('Nominal harus lebih dari Rp 0 dan tidak melebihi batas maksimum.');
+  }
+  return rounded;
 }
 
 function mapPeriodRow(row: DbBudgetPeriodRow): BudgetPeriod {
   return {
     id: row.id,
+    userId: row.user_id,
     periodKey: row.period_key,
     periodType: row.period_type,
     createdAt: row.created_at,
@@ -89,17 +110,24 @@ function mapTransactionRow(row: DbTransactionRow): Transaction {
 }
 
 /**
- * Mengambil periode berdasarkan period_key, atau membuatnya jika belum ada di PostgreSQL.
+ * Mengambil periode berdasarkan pasangan (user_id, period_key),
+ * atau membuatnya jika belum ada di PostgreSQL.
  */
 export async function getOrCreatePeriod(
+  userId: string,
   periodKey: string,
   periodType: PeriodType
 ): Promise<BudgetPeriod> {
+  if (!userId) {
+    throw new Error('Sesi pengguna tidak valid. Silakan masuk kembali.');
+  }
+
   const client = requireSupabase();
 
   const { data: existing, error: selectError } = await client
     .from('budget_periods')
-    .select('id, period_key, period_type, created_at')
+    .select('id, user_id, period_key, period_type, created_at')
+    .eq('user_id', userId)
     .eq('period_key', periodKey)
     .maybeSingle<DbBudgetPeriodRow>();
 
@@ -115,12 +143,13 @@ export async function getOrCreatePeriod(
     .from('budget_periods')
     .upsert(
       {
+        user_id: userId,
         period_key: periodKey,
         period_type: periodType,
       },
-      { onConflict: 'period_key' }
+      { onConflict: 'user_id,period_key' }
     )
-    .select('id, period_key, period_type, created_at')
+    .select('id, user_id, period_key, period_type, created_at')
     .single<DbBudgetPeriodRow>();
 
   if (upsertError || !created) {
@@ -189,14 +218,16 @@ export async function createTransaction(input: {
   date: string;
 }): Promise<Transaction> {
   const client = requireSupabase();
+  const cleanTitle = sanitizeTitle(input.title);
+  const cleanAmount = sanitizeAmount(input.amount);
 
   const { data, error } = await client
     .from('transactions')
     .insert({
       period_id: input.periodId,
-      title: input.title.trim(),
-      amount: Math.round(input.amount),
-      category_id: input.categoryId,
+      title: cleanTitle,
+      amount: cleanAmount,
+      category_id: normalizeCategoryId(input.categoryId),
       date: input.date,
     })
     .select('id, period_id, title, amount, category_id, date, created_at')
@@ -232,13 +263,15 @@ export async function addIncomeEntry(input: {
   date: string;
 }): Promise<IncomeEntry> {
   const client = requireSupabase();
+  const cleanTitle = sanitizeTitle(input.title, 'Top-Up Saldo');
+  const cleanAmount = sanitizeAmount(input.amount);
 
   const { data, error } = await client
     .from('income_entries')
     .insert({
       period_id: input.periodId,
-      title: input.title.trim(),
-      amount: Math.round(input.amount),
+      title: cleanTitle,
+      amount: cleanAmount,
       date: input.date,
     })
     .select('id, period_id, title, amount, date, created_at')
@@ -274,6 +307,8 @@ export async function replacePeriodBudget(input: {
   title?: string;
 }): Promise<IncomeEntry> {
   const client = requireSupabase();
+  const cleanAmount = sanitizeAmount(input.amount);
+  const cleanTitle = sanitizeTitle(input.title ?? '', 'Anggaran Periode');
 
   const { error: deleteError } = await client
     .from('income_entries')
@@ -286,8 +321,8 @@ export async function replacePeriodBudget(input: {
 
   return addIncomeEntry({
     periodId: input.periodId,
-    title: input.title?.trim() || 'Anggaran Periode',
-    amount: input.amount,
+    title: cleanTitle,
+    amount: cleanAmount,
     date: input.date,
   });
 }
@@ -329,18 +364,20 @@ export async function importPeriodDataToPostgres(input: {
   }
 
   let insertedTx: Transaction[] = [];
-  if (input.transactions.length > 0) {
+  const validTransactions = input.transactions
+    .filter((t) => Number.isFinite(t.amount) && t.amount > 0 && t.amount <= MAX_AMOUNT)
+    .map((t) => ({
+      period_id: input.periodId,
+      title: sanitizeTitle(t.title, 'Transaksi Backup'),
+      amount: Math.round(t.amount),
+      category_id: normalizeCategoryId(t.categoryId),
+      date: t.date,
+    }));
+
+  if (validTransactions.length > 0) {
     const { data, error } = await client
       .from('transactions')
-      .insert(
-        input.transactions.map((t) => ({
-          period_id: input.periodId,
-          title: t.title.trim(),
-          amount: Math.round(t.amount),
-          category_id: normalizeCategoryId(t.categoryId),
-          date: t.date,
-        }))
-      )
+      .insert(validTransactions)
       .select('id, period_id, title, amount, category_id, date, created_at')
       .returns<DbTransactionRow[]>();
 
@@ -351,17 +388,19 @@ export async function importPeriodDataToPostgres(input: {
   }
 
   let insertedIncomes: IncomeEntry[] = [];
-  if (input.incomes.length > 0) {
+  const validIncomes = input.incomes
+    .filter((inc) => Number.isFinite(inc.amount) && inc.amount > 0 && inc.amount <= MAX_AMOUNT)
+    .map((inc) => ({
+      period_id: input.periodId,
+      title: sanitizeTitle(inc.title, 'Pemasukan Backup'),
+      amount: Math.round(inc.amount),
+      date: inc.date,
+    }));
+
+  if (validIncomes.length > 0) {
     const { data, error } = await client
       .from('income_entries')
-      .insert(
-        input.incomes.map((inc) => ({
-          period_id: input.periodId,
-          title: inc.title.trim(),
-          amount: Math.round(inc.amount),
-          date: inc.date,
-        }))
-      )
+      .insert(validIncomes)
       .select('id, period_id, title, amount, date, created_at')
       .returns<DbIncomeEntryRow[]>();
 
@@ -375,28 +414,32 @@ export async function importPeriodDataToPostgres(input: {
 }
 
 /**
- * Migrasi satu kali (idempoten) dari data localStorage lama
+ * Migrasi satu kali (idempoten, terikat per userId) dari data localStorage lama
  * (`dompet_recap_transactions_v1` & `dompet_recap_budget_v1`) ke PostgreSQL.
  */
-export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationResult> {
-  if (!isSupabaseConfigured || typeof window === 'undefined') {
+export async function migrateLegacyLocalStorageToPostgres(
+  userId: string
+): Promise<MigrationResult> {
+  if (!isSupabaseConfigured || typeof window === 'undefined' || !userId) {
     return {
       migrated: false,
       periodsCount: 0,
       transactionsCount: 0,
       incomesCount: 0,
-      message: 'Migrasi dilewati karena Supabase belum dikonfigurasi.',
+      message: 'Migrasi dilewati karena Supabase atau sesi user belum siap.',
     };
   }
 
+  const migrationFlagKey = getMigrationFlagKey(userId);
+
   try {
-    if (localStorage.getItem(MIGRATION_FLAG_KEY)) {
+    if (localStorage.getItem(migrationFlagKey)) {
       return {
         migrated: false,
         periodsCount: 0,
         transactionsCount: 0,
         incomesCount: 0,
-        message: 'Data localStorage sudah pernah dimigrasi sebelumnya.',
+        message: 'Data localStorage sudah pernah dimigrasi untuk akun ini.',
       };
     }
 
@@ -404,7 +447,7 @@ export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationRe
     const rawBudget = localStorage.getItem(LEGACY_BUDGET_KEY);
 
     if (!rawTx && !rawBudget) {
-      localStorage.setItem(MIGRATION_FLAG_KEY, new Date().toISOString());
+      localStorage.setItem(migrationFlagKey, new Date().toISOString());
       return {
         migrated: false,
         periodsCount: 0,
@@ -428,7 +471,7 @@ export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationRe
 
     const parsedBudget = rawBudget ? Number(rawBudget) : NaN;
     const legacyBudget =
-      Number.isFinite(parsedBudget) && parsedBudget > 0
+      Number.isFinite(parsedBudget) && parsedBudget > 0 && parsedBudget <= MAX_AMOUNT
         ? Math.round(parsedBudget)
         : DEFAULT_BUDGET;
 
@@ -453,16 +496,20 @@ export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationRe
     let incomesCount = 0;
 
     for (const [monthKey, monthTxs] of txByMonth.entries()) {
-      const period = await getOrCreatePeriod(monthKey, 'monthly');
+      const period = await getOrCreatePeriod(userId, monthKey, 'monthly');
       periodsCount += 1;
 
       // Cek apakah periode di DB masih kosong agar tidak duplikat jika sempat parsial
       const existingTx = await fetchTransactionsByPeriod(period.id);
-      if (existingTx.length === 0 && monthTxs.length > 0) {
+      const validMonthTxs = monthTxs.filter(
+        (tx) => Number.isFinite(tx.amount) && tx.amount > 0 && tx.amount <= MAX_AMOUNT
+      );
+
+      if (existingTx.length === 0 && validMonthTxs.length > 0) {
         const { error: insertTxErr } = await client.from('transactions').insert(
-          monthTxs.map((tx) => ({
+          validMonthTxs.map((tx) => ({
             period_id: period.id,
-            title: tx.title.trim(),
+            title: sanitizeTitle(tx.title, 'Transaksi Migrasi'),
             amount: Math.round(tx.amount),
             category_id: normalizeCategoryId(tx.categoryId),
             date: tx.date,
@@ -472,7 +519,7 @@ export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationRe
         if (insertTxErr) {
           throw new Error(`Gagal migrasi transaksi bulan ${monthKey}: ${insertTxErr.message}`);
         }
-        transactionsCount += monthTxs.length;
+        transactionsCount += validMonthTxs.length;
       }
 
       const existingIncomes = await fetchIncomeEntriesByPeriod(period.id);
@@ -487,7 +534,7 @@ export async function migrateLegacyLocalStorageToPostgres(): Promise<MigrationRe
       }
     }
 
-    localStorage.setItem(MIGRATION_FLAG_KEY, new Date().toISOString());
+    localStorage.setItem(migrationFlagKey, new Date().toISOString());
 
     return {
       migrated: transactionsCount > 0 || incomesCount > 0,

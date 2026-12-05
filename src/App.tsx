@@ -1,6 +1,8 @@
 import { useState, useMemo } from 'react';
-import { AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
+import { useAuth } from './hooks/useAuth';
 import { useExpenseStore } from './hooks/useExpenseStore';
+import { AuthScreen } from './components/AuthScreen';
 import { Header } from './components/Header';
 import { BudgetHeroCard } from './components/BudgetHeroCard';
 import { QuickAddExpenseForm } from './components/QuickAddExpenseForm';
@@ -9,8 +11,22 @@ import { TransactionHistory } from './components/TransactionHistory';
 import { BudgetEditModal } from './components/BudgetEditModal';
 import { StoryRecapModal } from './components/StoryRecapModal';
 
-function App() {
-  // Custom hook memusatkan state periode, transaksi, pemasukan, & sinkronisasi Cloud PostgreSQL
+interface AuthenticatedDashboardProps {
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  onSignOut: () => Promise<void>;
+  isSigningOut: boolean;
+}
+
+function AuthenticatedDashboard({
+  userId,
+  userName,
+  userEmail,
+  onSignOut,
+  isSigningOut,
+}: AuthenticatedDashboardProps) {
+  // Custom hook memusatkan state periode, transaksi, pemasukan, & sinkronisasi Cloud PostgreSQL per userId
   const {
     periodType,
     selectedPeriodKey,
@@ -34,7 +50,7 @@ function App() {
     saveBudget,
     exportBackupData,
     importBackupData,
-  } = useExpenseStore();
+  } = useExpenseStore(userId);
 
   const [isPrivacyMode, setIsPrivacyMode] = useState<boolean>(false);
   const [isEditBudgetOpen, setIsEditBudgetOpen] = useState<boolean>(false);
@@ -57,6 +73,12 @@ function App() {
         selectedPeriod={selectedPeriodKey}
         isCloudEnabled={isCloudEnabled}
         isSyncing={isSyncing}
+        userName={userName}
+        userEmail={userEmail}
+        onSignOut={() => {
+          void onSignOut();
+        }}
+        isSigningOut={isSigningOut}
       />
 
       {/* Main Content Area */}
@@ -183,6 +205,56 @@ function App() {
         initialHideAmount={isPrivacyMode}
       />
     </div>
+  );
+}
+
+function App() {
+  const { user, profile, isAuthLoading, signInWithEmail, signUpWithEmail, signOut } =
+    useAuth();
+  const [isSigningOut, setIsSigningOut] = useState<boolean>(false);
+
+  const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await signOut();
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8F5EE] text-[#1E232A] flex items-center justify-center p-4 font-sans">
+        <div className="bg-white border-2 border-[#1E232A] rounded-3xl px-7 py-6 card-tactile flex flex-col items-center gap-3 text-center">
+          <div className="w-11 h-11 rounded-2xl bg-[#F95738] border-2 border-[#1E232A] shadow-[2px_2px_0px_#1E232A] flex items-center justify-center text-white font-black text-xl">
+            D
+          </div>
+          <div className="flex items-center gap-2 text-sm font-black text-[#1E232A]">
+            <Loader2 size={16} className="animate-spin text-[#F95738]" />
+            <span>Memeriksa sesi akun...</span>
+          </div>
+          <p className="text-xs font-semibold text-[#64748B]">
+            Menyiapkan Dompet Recap milik kamu
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen onSignIn={signInWithEmail} onSignUp={signUpWithEmail} />;
+  }
+
+  return (
+    <AuthenticatedDashboard
+      key={user.id}
+      userId={user.id}
+      userName={profile?.fullName}
+      userEmail={profile?.email ?? user.email ?? ''}
+      onSignOut={handleSignOut}
+      isSigningOut={isSigningOut}
+    />
   );
 }
 
