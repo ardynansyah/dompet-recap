@@ -241,6 +241,69 @@ export async function createTransaction(input: {
 }
 
 /**
+ * Memperbarui transaksi pengeluaran berdasarkan ID UUID (mendukung pemindahan period_id bila tanggal berubah).
+ */
+export async function updateTransaction(
+  txId: string,
+  updates: {
+    title?: string;
+    amount?: number;
+    categoryId?: CategoryId;
+    date?: string;
+    periodId?: string;
+  }
+): Promise<Transaction> {
+  if (!txId) {
+    throw new Error('ID transaksi tidak valid.');
+  }
+
+  const client = requireSupabase();
+  const payload: {
+    title?: string;
+    amount?: number;
+    category_id?: CategoryId;
+    date?: string;
+    period_id?: string;
+  } = {};
+
+  if (updates.title !== undefined) {
+    payload.title = sanitizeTitle(updates.title);
+  }
+  if (updates.amount !== undefined) {
+    payload.amount = sanitizeAmount(updates.amount);
+  }
+  if (updates.categoryId !== undefined) {
+    payload.category_id = normalizeCategoryId(updates.categoryId);
+  }
+  if (updates.date !== undefined) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(updates.date)) {
+      throw new Error('Format tanggal tidak valid (harus YYYY-MM-DD).');
+    }
+    payload.date = updates.date;
+  }
+  if (updates.periodId !== undefined) {
+    payload.period_id = updates.periodId;
+  }
+
+  if (Object.keys(payload).length === 0) {
+    throw new Error('Tidak ada perubahan transaksi untuk disimpan.');
+  }
+
+  const { data, error } = await client
+    .from('transactions')
+    .update(payload)
+    .eq('id', txId)
+    .select('id, period_id, title, amount, category_id, date, created_at')
+    .single<DbTransactionRow>();
+
+  if (error || !data) {
+    throw new Error(`Gagal memperbarui transaksi: ${error?.message ?? 'Data kosong'}`);
+  }
+
+  return mapTransactionRow(data);
+}
+
+/**
  * Menghapus transaksi pengeluaran berdasarkan ID UUID.
  */
 export async function removeTransaction(id: string): Promise<void> {

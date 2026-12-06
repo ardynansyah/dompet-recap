@@ -19,6 +19,7 @@ import {
   removeIncomeEntry,
   removeTransaction,
   replacePeriodBudget,
+  updateTransaction,
 } from '../services/financeRepository';
 import {
   DEFAULT_BUDGET,
@@ -282,13 +283,151 @@ export function useExpenseStore(userId: string) {
     [userId, periodType, selectedPeriodKey]
   );
 
+  // Edit transaksi dengan Optimistic UI + Rollback (termasuk pindah period_id bila tanggal berubah)
+  const editTransaction = useCallback(
+    async (
+      txId: string,
+      updates: {
+        title: string;
+        amount: number;
+        categoryId: CategoryId;
+        date: string;
+      }
+    ): Promise<boolean> => {
+      const cleanTitle = updates.title.trim().slice(0, MAX_TITLE_LENGTH);
+      const cleanAmount = Math.round(updates.amount);
+      const cleanDate = updates.date;
+
+      if (
+        !cleanTitle ||
+        !Number.isFinite(cleanAmount) ||
+        cleanAmount <= 0 ||
+        cleanAmount > MAX_AMOUNT ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)
+      ) {
+        setError('Pastikan keterangan, nominal, dan tanggal transaksi valid.');
+        return false;
+      }
+
+      const existingTx = transactionsRef.current.find((t) => t.id === txId);
+      if (!existingTx) {
+        return false;
+      }
+
+      const targetPeriodKey = getPeriodKeyFromDate(cleanDate, periodType);
+      const belongsToCurrentView = targetPeriodKey === selectedPeriodKey;
+
+      if (!isSupabaseConfigured) {
+        const allLocal = loadTransactionsFromStorage();
+        const nextAll = allLocal.map((item) =>
+          item.id === txId
+            ? {
+                ...item,
+                title: cleanTitle,
+                amount: cleanAmount,
+                categoryId: updates.categoryId,
+                date: cleanDate,
+              }
+            : item
+        );
+        saveTransactionsToStorage(nextAll);
+        if (belongsToCurrentView) {
+          setTransactions((prev) =>
+            prev.map((item) =>
+              item.id === txId
+                ? {
+                    ...item,
+                    title: cleanTitle,
+                    amount: cleanAmount,
+                    categoryId: updates.categoryId,
+                    date: cleanDate,
+                  }
+                : item
+            )
+          );
+        } else {
+          setTransactions((prev) => prev.filter((item) => item.id !== txId));
+        }
+        return true;
+      }
+
+      if (txId.startsWith('temp-tx-')) {
+        setError('Tunggu transaksi selesai tersimpan sebelum mengedit.');
+        return false;
+      }
+
+      const previousTx = transactionsRef.current;
+      const optimisticUpdated: Transaction = {
+        ...existingTx,
+        title: cleanTitle,
+        amount: cleanAmount,
+        categoryId: updates.categoryId,
+        date: cleanDate,
+      };
+
+      if (belongsToCurrentView) {
+        setTransactions((prev) =>
+          prev.map((item) => (item.id === txId ? optimisticUpdated : item))
+        );
+      } else {
+        setTransactions((prev) => prev.filter((item) => item.id !== txId));
+      }
+
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        let targetPeriodId = existingTx.periodId;
+        if (!belongsToCurrentView) {
+          const targetPeriod = await getOrCreatePeriod(
+            userId,
+            targetPeriodKey,
+            periodType
+          );
+          targetPeriodId = targetPeriod.id;
+        } else if (activePeriodRef.current) {
+          targetPeriodId = activePeriodRef.current.id;
+        }
+
+        const updated = await updateTransaction(txId, {
+          title: cleanTitle,
+          amount: cleanAmount,
+          categoryId: updates.categoryId,
+          date: cleanDate,
+          ...(targetPeriodId && targetPeriodId !== existingTx.periodId
+            ? { periodId: targetPeriodId }
+            : {}),
+        });
+
+        if (belongsToCurrentView) {
+          setTransactions((prev) =>
+            prev.map((item) => (item.id === txId ? updated : item))
+          );
+        }
+
+        return true;
+      } catch (err) {
+        setTransactions(previousTx);
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memperbarui transaksi di database.'
+        );
+        return false;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [userId, periodType, selectedPeriodKey]
+  );
+
   // Hapus transaksi dengan Optimistic UI + Rollback otomatis saat gagal
-  const deleteTransaction = useCallback(async (id: string) => {
+  const deleteTransaction = useCallback(async (id: string): Promise<boolean> => {
     if (!isSupabaseConfigured) {
       const nextAll = loadTransactionsFromStorage().filter((t) => t.id !== id);
       saveTransactionsToStorage(nextAll);
       setTransactions((prev) => prev.filter((t) => t.id !== id));
-      return;
+      return true;
     }
 
     const previousTx = transactionsRef.current;
@@ -298,15 +437,91 @@ export function useExpenseStore(userId: string) {
 
     try {
       await removeTransaction(id);
+      return true;
     } catch (err) {
       setTransactions(previousTx);
       setError(
         err instanceof Error ? err.message : 'Gagal menghapus transaksi dari database.'
       );
+      return false;
     } finally {
       setIsSyncing(false);
     }
   }, []);
+
+  // Pulihkan transaksi yang baru dihapus (Undo Toast)
+  const restoreTransaction = useCallback(
+    async (tx: Transaction): Promise<boolean> => {
+      const targetPeriodKey = getPeriodKeyFromDate(tx.date, periodType);
+      const belongsToCurrentView =
+        (Boolean(tx.periodId) && activePeriodRef.current?.id === tx.periodId) ||
+        targetPeriodKey === selectedPeriodKey;
+      const tempId = `temp-undo-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const optimisticTx: Transaction = {
+        ...tx,
+        id: tempId,
+        periodId: tx.periodId ?? activePeriodRef.current?.id,
+      };
+
+      if (!isSupabaseConfigured) {
+        const allLocal = loadTransactionsFromStorage();
+        const restoredLocal: Transaction = {
+          ...tx,
+          id: `local-restored-${Date.now()}`,
+        };
+        saveTransactionsToStorage([restoredLocal, ...allLocal]);
+        if (belongsToCurrentView) {
+          setTransactions((prev) => [restoredLocal, ...prev]);
+        }
+        return true;
+      }
+
+      const previousTx = transactionsRef.current;
+      if (belongsToCurrentView) {
+        setTransactions((prev) => [optimisticTx, ...prev]);
+      }
+
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        const targetPeriodId =
+          tx.periodId ??
+          (belongsToCurrentView && activePeriodRef.current
+            ? activePeriodRef.current.id
+            : (await getOrCreatePeriod(userId, targetPeriodKey, periodType)).id);
+
+        const created = await createTransaction({
+          periodId: targetPeriodId,
+          title: tx.title,
+          amount: tx.amount,
+          categoryId: tx.categoryId,
+          date: tx.date,
+        });
+
+        if (belongsToCurrentView) {
+          setTransactions((prev) =>
+            prev.map((item) => (item.id === tempId ? created : item))
+          );
+        }
+        return true;
+      } catch (err) {
+        if (belongsToCurrentView) {
+          setTransactions(previousTx);
+        }
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memulihkan transaksi ke database.'
+        );
+        return false;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [userId, periodType, selectedPeriodKey]
+  );
 
   // Tambah pemasukan / top-up saldo pada periode aktif dengan Optimistic UI
   const addIncome = useCallback(
@@ -373,13 +588,13 @@ export function useExpenseStore(userId: string) {
   );
 
   // Hapus satu entri pemasukan dengan Optimistic UI
-  const deleteIncome = useCallback(async (id: string) => {
+  const deleteIncome = useCallback(async (id: string): Promise<boolean> => {
     if (!isSupabaseConfigured) {
       const nextIncomes = incomeEntriesRef.current.filter((i) => i.id !== id);
       setIncomeEntries(nextIncomes);
       const nextTotal = nextIncomes.reduce((s, i) => s + i.amount, 0);
       if (nextTotal > 0) saveBudgetToStorage(nextTotal);
-      return;
+      return true;
     }
 
     const previousIncomes = incomeEntriesRef.current;
@@ -389,15 +604,80 @@ export function useExpenseStore(userId: string) {
 
     try {
       await removeIncomeEntry(id);
+      return true;
     } catch (err) {
       setIncomeEntries(previousIncomes);
       setError(
         err instanceof Error ? err.message : 'Gagal menghapus pemasukan dari database.'
       );
+      return false;
     } finally {
       setIsSyncing(false);
     }
   }, []);
+
+  // Pulihkan entri pemasukan yang baru dihapus (Undo Toast)
+  const restoreIncome = useCallback(
+    async (entry: IncomeEntry): Promise<boolean> => {
+      const belongsToCurrentView =
+        !activePeriodRef.current || activePeriodRef.current.id === entry.periodId;
+      const tempId = `temp-undo-inc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const optimisticIncome: IncomeEntry = {
+        ...entry,
+        id: tempId,
+      };
+
+      if (!isSupabaseConfigured) {
+        const nextIncomes = [optimisticIncome, ...incomeEntriesRef.current];
+        setIncomeEntries(nextIncomes);
+        saveBudgetToStorage(nextIncomes.reduce((s, i) => s + i.amount, 0));
+        return true;
+      }
+
+      const previousIncomes = incomeEntriesRef.current;
+      if (belongsToCurrentView) {
+        setIncomeEntries((prev) => [optimisticIncome, ...prev]);
+      }
+
+      setIsSyncing(true);
+      setError(null);
+
+      try {
+        const targetPeriodId =
+          entry.periodId ||
+          activePeriodRef.current?.id ||
+          (await getOrCreatePeriod(userId, selectedPeriodKey, periodType)).id;
+
+        const created = await addIncomeEntry({
+          periodId: targetPeriodId,
+          title: entry.title,
+          amount: entry.amount,
+          date: entry.date,
+        });
+
+        if (belongsToCurrentView) {
+          setIncomeEntries((prev) =>
+            prev.map((item) => (item.id === tempId ? created : item))
+          );
+        }
+        return true;
+      } catch (err) {
+        if (belongsToCurrentView) {
+          setIncomeEntries(previousIncomes);
+        }
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memulihkan pemasukan ke database.'
+        );
+        return false;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [userId, periodType, selectedPeriodKey]
+  );
 
   // Set ulang total budget periode secara cepat (replace income_entries dengan 1 entri dasar)
   const saveBudget = useCallback(
@@ -667,9 +947,12 @@ export function useExpenseStore(userId: string) {
 
     // Actions
     addTransaction,
+    editTransaction,
     deleteTransaction,
+    restoreTransaction,
     addIncome,
     deleteIncome,
+    restoreIncome,
     saveBudget,
     exportBackupData,
     importBackupData,

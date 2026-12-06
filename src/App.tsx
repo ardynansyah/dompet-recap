@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { useAuth } from './hooks/useAuth';
 import { useExpenseStore } from './hooks/useExpenseStore';
@@ -11,6 +11,7 @@ import { SpendingDonutChart } from './components/SpendingDonutChart';
 import { TransactionHistory } from './components/TransactionHistory';
 import { BudgetEditModal } from './components/BudgetEditModal';
 import { StoryRecapModal } from './components/StoryRecapModal';
+import { UndoToast, type UndoToastItem } from './components/UndoToast';
 
 interface AuthenticatedDashboardProps {
   userId: string;
@@ -45,9 +46,12 @@ function AuthenticatedDashboard({
     clearMigrationNotice,
     retrySync,
     addTransaction,
+    editTransaction,
     deleteTransaction,
+    restoreTransaction,
     addIncome,
     deleteIncome,
+    restoreIncome,
     saveBudget,
     exportBackupData,
     importBackupData,
@@ -56,6 +60,8 @@ function AuthenticatedDashboard({
   const [isPrivacyMode, setIsPrivacyMode] = useState<boolean>(false);
   const [isEditBudgetOpen, setIsEditBudgetOpen] = useState<boolean>(false);
   const [isStoryModalOpen, setIsStoryModalOpen] = useState<boolean>(false);
+  const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+  const [isRestoringUndo, setIsRestoringUndo] = useState<boolean>(false);
 
   // Centralized analytics untuk seluruh kartu dashboard, donut chart, dan IG Story recap
   const analytics = useBudgetAnalytics({
@@ -68,6 +74,61 @@ function AuthenticatedDashboard({
   const handleTogglePrivacy = () => {
     setIsPrivacyMode((prev) => !prev);
   };
+
+  const handleDismissUndo = useCallback(() => {
+    setUndoToast(null);
+  }, []);
+
+  const handleDeleteTransactionWithUndo = useCallback(
+    async (id: string) => {
+      const target = transactions.find((t) => t.id === id);
+      const uid = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      if (target) {
+        setUndoToast({ uid, kind: 'transaction', item: target });
+      }
+
+      const deleted = await deleteTransaction(id);
+      if (!deleted) {
+        setUndoToast((prev) => (prev?.uid === uid ? null : prev));
+      }
+    },
+    [transactions, deleteTransaction]
+  );
+
+  const handleDeleteIncomeWithUndo = useCallback(
+    async (id: string) => {
+      const target = incomeEntries.find((i) => i.id === id);
+      const uid = `inc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      if (target) {
+        setUndoToast({ uid, kind: 'income', item: target });
+      }
+
+      const deleted = await deleteIncome(id);
+      if (!deleted) {
+        setUndoToast((prev) => (prev?.uid === uid ? null : prev));
+      }
+    },
+    [incomeEntries, deleteIncome]
+  );
+
+  const handleUndoDelete = useCallback(async () => {
+    if (!undoToast || isRestoringUndo) return;
+
+    const currentToast = undoToast;
+    setIsRestoringUndo(true);
+    try {
+      if (currentToast.kind === 'transaction') {
+        await restoreTransaction(currentToast.item);
+      } else {
+        await restoreIncome(currentToast.item);
+      }
+      setUndoToast((prev) => (prev?.uid === currentToast.uid ? null : prev));
+    } finally {
+      setIsRestoringUndo(false);
+    }
+  }, [undoToast, isRestoringUndo, restoreTransaction, restoreIncome]);
 
   return (
     <div className="min-h-screen bg-[#F8F5EE] text-[#1E232A] flex flex-col font-sans">
@@ -177,7 +238,10 @@ function AuthenticatedDashboard({
             {/* Transaction History List */}
             <TransactionHistory
               transactions={transactions}
-              onDeleteTransaction={deleteTransaction}
+              onEditTransaction={editTransaction}
+              onDeleteTransaction={(id) => {
+                void handleDeleteTransactionWithUndo(id);
+              }}
             />
           </section>
         </div>
@@ -195,7 +259,7 @@ function AuthenticatedDashboard({
         onChangePeriodType={setPeriodType}
         onSave={saveBudget}
         onAddIncome={addIncome}
-        onDeleteIncome={deleteIncome}
+        onDeleteIncome={handleDeleteIncomeWithUndo}
         onExportBackup={exportBackupData}
         onImportBackup={importBackupData}
       />
@@ -208,6 +272,17 @@ function AuthenticatedDashboard({
         selectedMonth={selectedPeriodKey}
         periodType={periodType}
         initialHideAmount={isPrivacyMode}
+      />
+
+      {/* Undo Toast saat menghapus transaksi atau pemasukan */}
+      <UndoToast
+        toast={undoToast}
+        isRestoring={isRestoringUndo}
+        isPrivacyMode={isPrivacyMode}
+        onUndo={() => {
+          void handleUndoDelete();
+        }}
+        onDismiss={handleDismissUndo}
       />
     </div>
   );

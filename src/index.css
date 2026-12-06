@@ -76,3 +76,17 @@ input[type="date"]::-webkit-date-and-time-value {
   line-height: normal;
   min-height: 1.25em;
 }
+
+/* Undo Toast 5s countdown bar */
+@keyframes toast-shrink {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.animate-toast-shrink {
+  animation: toast-shrink 5s linear forwards;
+}
