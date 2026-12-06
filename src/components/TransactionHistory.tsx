@@ -1,8 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { Trash2, Pencil, X, Check, Calendar } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Trash2, Pencil, X, Check, Calendar, Search, RotateCcw } from 'lucide-react';
 import type { Transaction, CategoryId } from '../types';
 import { CATEGORIES, CATEGORY_LIST } from '../constants/categories';
 import { formatRupiah, formatDateLabel } from '../utils/format';
+
+const CATEGORY_SHORT_LABELS: Record<CategoryId, string> = {
+  makan: 'Makan',
+  nongkrong: 'Nongkrong',
+  transport: 'Transport',
+  belanja: 'Belanja',
+  hiburan: 'Hiburan',
+  lainnya: 'Lainnya',
+};
 
 interface TransactionHistoryProps {
   transactions: Transaction[];
@@ -23,6 +32,7 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
   onEditTransaction,
   onDeleteTransaction,
 }) => {
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId | 'all'>('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -101,70 +111,137 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
     }
   };
 
-  // Filter transactions
-  const filteredTransactions = transactions.filter((t) => {
-    if (selectedCategory === 'all') return true;
-    return t.categoryId === selectedCategory;
-  });
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const hasActiveFilter = normalizedQuery.length > 0 || selectedCategory !== 'all';
 
-  // Group by date
-  const groupedTransactions: Record<string, Transaction[]> = {};
-  filteredTransactions
-    .sort((a, b) => {
-      // Sort by date desc, then by createdAt desc
-      if (b.date !== a.date) {
-        return b.date.localeCompare(a.date);
-      }
-      return b.createdAt - a.createdAt;
-    })
-    .forEach((tx) => {
-      const label = formatDateLabel(tx.date);
-      if (!groupedTransactions[label]) {
-        groupedTransactions[label] = [];
-      }
-      groupedTransactions[label].push(tx);
-    });
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedCategory('all');
+  };
 
-  const categoryFilterOptions: { id: CategoryId | 'all'; name: string }[] = [
+  // Filter berdasarkan kata kunci pencarian terlebih dulu (agar jumlah per kategori akurat)
+  const searchMatchedTransactions = useMemo(() => {
+    if (!normalizedQuery) return transactions;
+    return transactions.filter((t) =>
+      t.title.toLowerCase().includes(normalizedQuery)
+    );
+  }, [transactions, normalizedQuery]);
+
+  // Filter lanjutan berdasarkan kategori terpilih
+  const filteredTransactions = useMemo(() => {
+    if (selectedCategory === 'all') return searchMatchedTransactions;
+    return searchMatchedTransactions.filter((t) => t.categoryId === selectedCategory);
+  }, [searchMatchedTransactions, selectedCategory]);
+
+  // Group by date (urut terbaru lebih dulu tanpa memutasi array sumber)
+  const groupedTransactions = useMemo(() => {
+    const grouped: Record<string, Transaction[]> = {};
+    [...filteredTransactions]
+      .sort((a, b) => {
+        if (b.date !== a.date) {
+          return b.date.localeCompare(a.date);
+        }
+        return b.createdAt - a.createdAt;
+      })
+      .forEach((tx) => {
+        const label = formatDateLabel(tx.date);
+        if (!grouped[label]) {
+          grouped[label] = [];
+        }
+        grouped[label].push(tx);
+      });
+    return grouped;
+  }, [filteredTransactions]);
+
+  const categoryFilterOptions: { id: CategoryId | 'all'; name: string; color?: string }[] = [
     { id: 'all', name: 'Semua' },
-    ...Object.values(CATEGORIES).map((c) => ({ id: c.id, name: c.name })),
+    ...CATEGORY_LIST.map((c) => ({
+      id: c.id,
+      name: CATEGORY_SHORT_LABELS[c.id],
+      color: c.color,
+    })),
   ];
 
   return (
-    <div className="bg-white border-2 border-[#1E232A] rounded-3xl p-5 md:p-6 card-tactile space-y-5">
+    <div className="bg-white border-2 border-[#1E232A] rounded-3xl p-5 md:p-6 card-tactile space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b-2 border-[#E6E0D4]">
         <div>
           <h3 className="text-base font-extrabold text-[#1E232A]">Riwayat Pengeluaran</h3>
           <p className="text-xs text-[#64748B] font-medium">
-            Total {filteredTransactions.length} transaksi tercatat
+            {hasActiveFilter
+              ? `Menampilkan ${filteredTransactions.length} dari ${transactions.length} transaksi cocok`
+              : `Total ${transactions.length} transaksi tercatat`}
           </p>
         </div>
+
+        {hasActiveFilter && (
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="self-start sm:self-auto px-2.5 py-1 rounded-xl border-2 border-[#1E232A] bg-[#F8F5EE] hover:bg-[#F2EDE2] text-[11px] font-black text-[#1E232A] btn-tactile-sm flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCcw size={12} />
+            <span>Reset Filter</span>
+          </button>
+        )}
       </div>
 
-      {/* Category Filter Chips */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-2 scrollbar-none -mx-1 px-1">
+      {/* Search Box */}
+      <div className="relative">
+        <Search
+          size={15}
+          className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] pointer-events-none"
+        />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Cari judul transaksi... (misal: kopi, bensin, nasi)"
+          aria-label="Cari transaksi berdasarkan judul"
+          className="w-full pl-9 pr-9 py-2.5 bg-[#F8F5EE] border-2 border-[#1E232A] rounded-xl text-xs font-bold text-[#1E232A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#F95738] transition-colors"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            aria-label="Hapus kata kunci pencarian"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#64748B] hover:text-[#1E232A] hover:bg-[#E6E0D4]/60 transition-colors cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+
+      {/* Category Filter Pills (Horizontal) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 scrollbar-none -mx-1 px-1">
         {categoryFilterOptions.map((opt) => {
           const isSelected = selectedCategory === opt.id;
           const count =
             opt.id === 'all'
-              ? transactions.length
-              : transactions.filter((t) => t.categoryId === opt.id).length;
+              ? searchMatchedTransactions.length
+              : searchMatchedTransactions.filter((t) => t.categoryId === opt.id).length;
 
           return (
             <button
               key={opt.id}
               type="button"
               onClick={() => setSelectedCategory(opt.id)}
-              className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold transition-all border cursor-pointer ${
+              className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold transition-all border flex items-center gap-1.5 cursor-pointer ${
                 isSelected
                   ? 'bg-[#1E232A] text-white border-[#1E232A] shadow-[2px_2px_0px_#1E232A]'
                   : 'bg-[#F8F5EE] text-[#1E232A] border-[#1E232A]/20 hover:border-[#1E232A]'
               }`}
             >
+              {opt.color && (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0 border border-black/15"
+                  style={{ backgroundColor: opt.color }}
+                />
+              )}
               <span>{opt.name}</span>
               <span
-                className={`ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] ${
+                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                   isSelected ? 'bg-white/20 text-white' : 'bg-[#E6E0D4] text-[#64748B]'
                 }`}
               >
@@ -178,17 +255,32 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
       {/* Transaction List Groups */}
       <div className="space-y-5">
         {Object.keys(groupedTransactions).length === 0 ? (
-          <div className="py-12 px-4 text-center bg-[#F8F5EE] border-2 border-dashed border-[#1E232A]/20 rounded-2xl">
-            <p className="text-sm font-bold text-[#1E232A] mb-1">
-              {selectedCategory === 'all'
-                ? 'Dompetmu masih suci bersih! ✨'
-                : 'Belum ada jajan di kategori ini! 🎉'}
-            </p>
-            <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {selectedCategory === 'all'
-                ? 'Belum ada catatan pengeluaran bulan ini. Catat jajan pertamamu lewat form di sebelah!'
-                : 'Dompetmu terselamatkan di kategori ini. Pertahankan prestasimu ya.'}
-            </p>
+          <div className="py-10 px-4 text-center bg-[#F8F5EE] border-2 border-dashed border-[#1E232A]/20 rounded-2xl space-y-3">
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-[#1E232A]">
+                {transactions.length === 0
+                  ? 'Dompetmu masih suci bersih!'
+                  : normalizedQuery
+                    ? `Tidak ada transaksi cocok dengan "${searchQuery.trim()}"`
+                    : 'Belum ada jajan di kategori ini'}
+              </p>
+              <p className="text-xs text-[#64748B] max-w-sm mx-auto">
+                {transactions.length === 0
+                  ? 'Belum ada catatan pengeluaran di periode ini. Catat jajan pertamamu lewat form di sebelah!'
+                  : 'Coba ubah kata kunci pencarian atau reset filter untuk melihat seluruh riwayat transaksi.'}
+              </p>
+            </div>
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 border-[#1E232A] bg-white hover:bg-[#F2EDE2] text-xs font-black text-[#1E232A] btn-tactile-sm cursor-pointer"
+              >
+                <RotateCcw size={13} />
+                <span>Reset Filter</span>
+              </button>
+            )}
           </div>
         ) : (
           Object.entries(groupedTransactions).map(([dateLabel, items]) => (
