@@ -4,28 +4,92 @@ Aplikasi pelacak pengeluaran harian multi-user bergaya **Playful Bento & Soft Ne
 
 ---
 
-## Fitur Utama
+## Preview Tampilan
 
-- **Smart Quick-Add Parser (`src/utils/quickAddParser.ts`)**
-  - Catat pengeluaran dalam 1 baris teks (contoh: `kopi susu 25k #nongkrong`, `sewa kos 1.5jt #lainnya`, `bensin pertamax 50rb`, `ayam geprek level 3 18000`) dengan **live preview chips** untuk Judul, Nominal Rp, dan Kategori sebelum menekan `Enter`.
-  - Mendukung format angka Indonesia (`25k`, `25rb`, `25.000`, `25,000`, `1.5jt`, `1,5juta`, `Rp 45.000`), disambiguasi angka kecil (`kopi 2 35k`), override kategori via `#hashtag` (*case-insensitive*), serta *auto-detect* kategori lewat kata kunci.
-- **Daily Safe-to-Spend & Burn Rate Analytics (`src/hooks/useBudgetAnalytics.ts`)**
-  - Satu *centralized hook* berbasis `useMemo` yang menyatukan seluruh agregasi pengeluaran, `categoryBreakdown`, dan statistik waktu periode (bulanan `YYYY-MM` maupun mingguan ISO `YYYY-Www`).
-  - Menghitung **Batas Aman / Hari (`dailySafeToSpend`)** berdasarkan sisa saldo & sisa hari periode aktif, serta mendeteksi **Burn Rate / Pace Jajan** (`isSpendingTooFast` bila pemakaian `> 25%` dan kecepatan `>= 1.25x` dari jadwal).
-  - Warna progress bar, status badge, dan komentar dompet tersinkron penuh pada 4 tier (`< 40%` Mode Sultan, `40–75%` Masih Aman, `75–95%` Mulai Waspada, `> 95%` Mode Bertahan Hidup).
-- **IG Story Recap Generator (9:16 High-Res PNG)**
-  - Dua tema bersih siap unggah: **Struk Kasir** (kertas thermal monospace `Space Mono` dengan tepian gerigi & barcode) dan **Clean Chart** (dark slate dengan thin-ring donut chart).
-  - Mendukung **Mode Privasi (`Sensor Nominal Rp`)** untuk menyamarkan saldo menjadi `Rp ••••••` di seluruh dashboard maupun hasil unduhan PNG (`pixelRatio: 3`).
-- **Multi-User Isolation via Supabase Auth & PostgreSQL RLS**
-  - Registrasi & login email/password dengan profil terkelola otomatis lewat trigger PostgreSQL `public.handle_new_user()`.
-  - Seluruh data periode, pemasukan/top-up, dan transaksi terisolasi per akun menggunakan **Row Level Security (`auth.uid()`)**.
-- **Full CRUD, Optimistic UI, Pencarian & Undo Toast**
-  - Tambah, edit (termasuk pemindahan otomatis `period_id` saat tanggal berubah periode), dan hapus transaksi/pemasukan dengan **Optimistic UI + rollback otomatis** saat request gagal.
-  - **Undo Toast** 5 detik bergaya Soft Neo-Brutalism untuk memulihkan transaksi atau entri pemasukan yang baru dihapus kembali ke PostgreSQL.
-  - Pencarian real-time berdasarkan judul transaksi (*case-insensitive*) + filter pill kategori horizontal dengan tombol reset cepat.
-- **Progressive Web App (PWA) & Backup JSON**
-  - Dilengkapi `manifest.webmanifest`, ikon Home Screen iOS & Android (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `favicon.svg`), serta Service Worker ringan (`public/sw.js`) untuk caching *app shell* tanpa mengganggu request API Supabase.
-  - Ekspor & impor cadangan data periode dalam format JSON (`v1` & `v2`).
+Tampilan antarmuka mobile-first **Dompet Recap** (`393×852`, Retina 2x):
+
+| Dashboard, Safe-to-Spend & Pace Jajan | Smart Quick-Add & Live Preview Chips |
+| :---: | :---: |
+| <img src="./docs/screenshots/01-dashboard.png" width="240" alt="Dashboard BudgetHeroCard, Batas Aman Jajan per Hari, dan indikator Pace Jajan" /> | <img src="./docs/screenshots/02-quick-add.png" width="240" alt="Smart Quick-Add dengan live preview chips judul, nominal, dan kategori" /> |
+| **Ringkasan saldo real-time**, status dompet, *Batas Aman / Hari*, dan pemantau *Pace Jajan*. | **Input 1 baris** dengan deteksi nominal, `#hashtag`, dan *live preview chips* sebelum disimpan. |
+
+| Pencarian, Filter Kategori & Riwayat | Preview IG Story Recap (9:16) |
+| :---: | :---: |
+| <img src="./docs/screenshots/03-history-filter.png" width="240" alt="Riwayat transaksi dengan kotak pencarian, filter pill kategori, dan tombol edit" /> | <img src="./docs/screenshots/04-ig-recap.png" width="240" alt="Modal preview IG Story Recap bertema Struk Kasir siap unduh" /> |
+| **Riwayat transaksi** dengan pencarian cepat, filter pill kategori, serta tombol Edit & Hapus. | **Kartu Struk Kasir & Clean Chart 9:16** siap ekspor PNG resolusi tinggi (`pixelRatio: 3`). |
+
+---
+
+## Panduan Penggunaan & Fitur Utama
+
+### 1. Registrasi & Pengaturan Budget / Pemasukan Periode (`Safe-to-Spend` & `Burn Rate`)
+
+1. **Daftar atau Masuk Akun**: Buka aplikasi, pilih tab **Daftar Akun Baru**, isi **Nama Lengkap**, **Email**, dan **Password** (minimal 6 karakter), lalu klik **Buat Akun Baru**. Profil dibuat otomatis di PostgreSQL melalui trigger `public.handle_new_user()` dan seluruh data terisolasi per akun via **Row Level Security (`auth.uid()`)**.
+2. **Atur Mode Periode & Tambah Saldo**:
+   - Pada kartu utama (`BudgetHeroCard`), klik **Isi Saldo / Top-Up** (atau tautan **Jatah: Rp ...** jika saldo sudah terisi) untuk membuka modal **Dompet & Periode**.
+   - Pilih mode anggaran **Bulanan** (`YYYY-MM`) atau **Mingguan** (ISO week `YYYY-Www`).
+   - Pada tab **Top-Up / Masuk**, masukkan nominal pemasukan (misal `1.500.000`), beri keterangan (misal `Budget Awal`, `Gaji`, atau `Bonus`), lalu klik **Tambah ke Saldo Periode Ini**. Kamu dapat menambahkan lebih dari satu pemasukan/top-up dalam satu periode.
+   - Gunakan tab **Target & Backup** bila ingin langsung mengganti total target budget dengan preset cepat atau mengekspor/mengimpor cadangan data JSON (`v1` & `v2`).
+3. **Pantau `Safe-to-Spend` & `Burn Rate` (`src/hooks/useBudgetAnalytics.ts`)**:
+   - **Batas Aman / Hari (`dailySafeToSpend`)**: Menghitung jatah maksimal harian secara otomatis dari sisa saldo dibagi sisa hari periode aktif.
+   - **Pace Jajan (`burnRateMultiplier`)**: Membandingkan rasio pengeluaran terhadap persentase waktu berjalan. Bila pemakaian sudah `> 25%` dan laju belanja `>= 1.25x` lebih cepat dari jadwal, indikator berubah menjadi peringatan aktif (*Pace Nx lebih cepat dari jadwal*).
+   - **Status Dompet 4 Tier**: Warna progress bar, badge status, dan komentar dompet tersinkron otomatis pada 4 level: `< 40%` **Mode Sultan**, `40–75%` **Masih Aman**, `75–95%` **Mulai Waspada**, dan `> 95%` **Mode Bertahan Hidup**.
+
+### 2. Pencatatan Cepat dengan Smart Quick-Add (`src/utils/quickAddParser.ts`)
+
+1. Pada kartu **Catat Pengeluaran Baru**, ketik transaksi dalam **1 baris** di kolom **Quick Add (1 Baris)** — misalnya: `kopi susu 25k #nongkrong`.
+2. Sebelum menekan `Enter` atau tombol **Simpan**, periksa **live preview chips** di bawah input yang menampilkan hasil parsing **Judul**, **Nominal (Rp)**, dan **Kategori** secara real-time.
+3. Jika ingin menyesuaikan tanggal atau detail lainnya sebelum disimpan, klik **Isi ke Form** untuk memindahkan hasil parsing ke form detail manual.
+
+**Contoh format input yang didukung Smart Quick-Add:**
+
+| Contoh Input | Hasil Judul | Nominal | Kategori Terdeteksi | Mekanisme Parser |
+| :--- | :--- | :--- | :--- | :--- |
+| `kopi susu 25k #nongkrong` | `Kopi susu` | `Rp 25.000` | Kopi & Nongkrong | Suffix `k` + override `#hashtag` (*case-insensitive*) |
+| `bensin pertamax 50rb` | `Bensin pertamax` | `Rp 50.000` | Transport | Suffix `rb` + *auto-detect* kata kunci (`bensin`, `pertamax`) |
+| `sewa kos 1.5jt #lainnya` | `Sewa kos` | `Rp 1.500.000` | Lainnya | Desimal jutaan (`1.5jt` / `1,5juta`) + `#lainnya` |
+| `nasi padang Rp 22.000` | `Nasi padang` | `Rp 22.000` | Makan & Minum | Format Rupiah titik/koma + *auto-detect* (`nasi`) |
+| `ayam geprek level 3 18000` | `Ayam geprek level 3` | `Rp 18.000` | Makan & Minum | Disambiguasi angka kecil (`level 3`, `kopi 2 35k`) |
+| `beli sabun & galon 38k` | `Beli sabun & galon` | `Rp 38.000` | Belanja | *Auto-detect* kata kunci (`sabun`, `galon`) |
+| `nonton bioskop 45k` | `Nonton bioskop` | `Rp 45.000` | Tagihan & Hiburan | *Auto-detect* kata kunci (`nonton`, `bioskop`) |
+
+> Daftar `#hashtag` valid: `#makan`, `#nongkrong`, `#transport`, `#belanja`, `#hiburan`, dan `#lainnya`.
+
+### 3. Pencarian, Filter Kategori, Edit Transaksi & Undo Toast 5 Detik
+
+1. **Pencarian & Filter Cepat**:
+   - Di kartu **Riwayat Pengeluaran**, ketik kata kunci pada kotak pencarian (*case-insensitive*, misal `kopi` atau `bensin`) untuk menyaring daftar transaksi secara real-time.
+   - Klik **filter pill kategori** horizontal (`Semua`, `Makan`, `Nongkrong`, `Transport`, `Belanja`, `Hiburan`, `Lainnya`) yang dilengkapi jumlah item cocok. Klik **Reset Filter** untuk mengembalikan tampilan penuh.
+2. **Edit Transaksi**:
+   - Klik tombol **Edit** (ikon pensil) pada baris transaksi untuk membuka modal edit.
+   - Kamu dapat mengubah **Keterangan**, **Nominal**, **Kategori**, maupun **Tanggal**. Jika tanggal dipindahkan ke bulan/minggu lain, aplikasi otomatis memindahkan `period_id` transaksi tersebut ke periode tujuan di PostgreSQL.
+3. **Hapus dengan Optimistic UI & Undo Toast 5 Detik**:
+   - Klik tombol **Hapus** (ikon tempat sampah) lalu konfirmasi **Hapus**. UI diperbarui seketika (*Optimistic UI*) dengan *rollback* otomatis apabila request ke server gagal.
+   - **Undo Toast** bergaya Soft Neo-Brutalism muncul selama **5 detik** dengan *countdown bar* di bagian bawah layar. Klik **Urungkan (Undo)** sebelum waktu habis untuk memulihkan transaksi atau entri pemasukan yang baru dihapus kembali ke PostgreSQL.
+
+### 4. Export IG Story Recap & Install ke Home Screen (PWA)
+
+#### A. Export Kartu Recap 9:16 untuk Instagram Story
+1. Klik tombol **Bikin Recap IG Story** pada kartu budget (atau tombol ikon ✨ di header / **Share Chart ke Story** di kartu grafik).
+2. Pilih salah satu dari **2 tema siap unggah**:
+   - **Struk Kasir**: Desain kertas thermal monospace (`Space Mono`) dengan tepian gerigi atas-bawah, rincian persentase per kategori, total transaksi, dan barcode.
+   - **Clean Chart**: Kartu dark slate modern dengan *thin-ring donut chart* proporsi pengeluaran.
+3. Aktifkan saklar **Sensor Nominal Rp** (*Mode Privasi*) bila ingin menyamarkan seluruh angka Rupiah menjadi `Rp ••••••` namun tetap menampilkan persentase kategori.
+4. Klik **Download PNG** untuk mengunduh gambar 9:16 beresolusi tinggi (`pixelRatio: 3`, tajam di Instagram Story).
+
+#### B. Install ke Home Screen (PWA)
+Dompet Recap dilengkapi `manifest.webmanifest`, ikon Home Screen khusus (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `favicon.svg`), serta Service Worker *app-shell* ringan (`public/sw.js`) yang otomatis melewati (*bypass*) request API Supabase agar data selalu sinkron.
+
+- **iOS (Safari)**:
+  1. Buka URL aplikasi **Dompet Recap** di **Safari**.
+  2. Ketuk tombol **Share** (ikon kotak dengan panah ke atas di bilah bawah).
+  3. Gulir ke bawah lalu pilih **Add to Home Screen** (*Tambahkan ke Layar Utama*).
+  4. Ketuk **Add** (*Tambah*) — ikon **Dompet Recap** akan muncul di Home Screen dan berjalan dalam mode layar penuh (*standalone*).
+- **Android (Chrome)**:
+  1. Buka URL aplikasi **Dompet Recap** di **Google Chrome**.
+  2. Ketuk menu titik tiga (**⋮**) di pojok kanan atas (atau ketuk banner install bila muncul).
+  3. Pilih **Add to Home screen** / **Install app** (*Tambahkan ke layar utama* / *Instal aplikasi*).
+  4. Konfirmasi **Install** — aplikasi langsung terpasang di laci aplikasi & Home Screen.
 
 ---
 
@@ -43,6 +107,12 @@ Aplikasi pelacak pengeluaran harian multi-user bergaya **Playful Bento & Soft Ne
 
 ```text
 dompet-recap/
+├── docs/
+│   └── screenshots/              # Screenshot UI mobile (393x852 @2x) untuk dokumentasi
+│       ├── 01-dashboard.png
+│       ├── 02-quick-add.png
+│       ├── 03-history-filter.png
+│       └── 04-ig-recap.png
 ├── public/
 │   ├── manifest.webmanifest      # Konfigurasi PWA (standalone, theme #F8F5EE)
 │   ├── sw.js                     # Service Worker app-shell (bypass *.supabase.co)
